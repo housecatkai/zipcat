@@ -2,6 +2,16 @@
 
 All notable changes to **ZipCat** will be documented in this file.
 
+## [0.1.3] - BETA
+
+### Added
+- **Native Windows Explorer Shell Extension (`zipcat_shell.dll`)**: In-process Rust COM `IContextMenu` + `IShellExtInit` handler supporting single and multi-file selections directly in Windows Explorer (`Open in ZipCat`, `Extract Here`, `Extract to "<Folder>\"`, `Extract Archive…`, `Encrypt Archive (AES-256)…`, `Test Archive Integrity`, `Add to "<Name>.7z"`, `Add to "<Name>.zip"`, `Add to Archive…`, and `Compress & Encrypt (AES-256)…`). Registered automatically by the MSI installer and toggleable anytime in **Settings** or via `zc shell register` / `unregister`.
+
+### Changed
+- **UI Cleanliness & Dynamic Resizable Columns**: Overhauled the File & Archive Explorer table with spacious `12 px` pixel-aligned cell insets, user-resizable columns, subtle hover resize handles, and dynamic column scaling/visibility that adapts smoothly to window width.
+- **Clean Defaults**: Left sidebar now starts collapsed (`52 px` icon rail) and the right Inspector starts hidden by default so the File Explorer owns the window on launch.
+- **Zero File or Archive History**: Removed the Recent Archives feature and purged any stored recent paths from `preferences.json` so ZipCat never keeps a log or record of accessed files or archives.
+
 ## [0.1.2] - BETA
 
 ### Added

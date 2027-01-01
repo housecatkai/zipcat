@@ -1,4 +1,5 @@
-//! Application state, persistent preferences, multi-tab 7-Zip explorer panes,
+//! Application state, privacy-clean persistent preferences (no file/archive history),
+//! multi-tab 7-Zip explorer panes, Windows Explorer shell action handoff,
 //! asynchronous preview/checksum caching, and background multi-threaded job dispatch.
 
 use std::collections::BTreeSet;
@@ -25,20 +26,19 @@ use zipcat_core::updater::{
     spawn_auto_update,
 };
 use zipcat_core::vfs::{ArchiveTree, VirtualItem, normalize_archive_path};
-use zipcat_core::{
-    ArchiveFormat, ArchiveSummary, CompressionLevel, OverwriteMode, ZipCatError,
-};
+use zipcat_core::{ArchiveFormat, ArchiveSummary, CompressionLevel, OverwriteMode, ZipCatError};
 
 use crate::theme::AppTheme;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RecentArchive {
-    pub path: PathBuf,
-    pub encrypted: bool,
-}
+const PREFS_SCHEMA_VERSION: u32 = 2;
 
+/// User UI preferences persisted in `%LOCALAPPDATA%\ZipCat\preferences.json`.
+///
+/// Deliberately stores **zero** file paths, recent archives, or activity history.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct UserPreferences {
+    pub schema_version: u32,
     pub theme: AppTheme,
     pub show_grid_lines: bool,
     pub default_threads: usize,
@@ -46,20 +46,19 @@ pub struct UserPreferences {
     pub sidebar_collapsed: bool,
     pub show_inspector: bool,
     pub dual_pane: bool,
-    pub recent_archives: Vec<RecentArchive>,
 }
 
 impl Default for UserPreferences {
     fn default() -> Self {
         Self {
+            schema_version: PREFS_SCHEMA_VERSION,
             theme: AppTheme::Dark,
             show_grid_lines: false,
             default_threads: num_threads(),
             preserve_motw: true,
-            sidebar_collapsed: false,
-            show_inspector: true,
+            sidebar_collapsed: true,
+            show_inspector: false,
             dual_pane: false,
-            recent_archives: Vec::new(),
         }
     }
 }
@@ -78,10 +77,22 @@ impl UserPreferences {
         let Some(path) = Self::config_path() else {
             return Self::default();
         };
-        fs::read_to_string(path)
+        let Some(mut loaded): Option<Self> = fs::read_to_string(&path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        else {
+            return Self::default();
+        };
+
+        // Migrate older preferences (< v2): apply clean collapsed/hidden defaults and
+        // immediately rewrite `preferences.json` so any legacy `recent_archives` array is wiped.
+        if loaded.schema_version < PREFS_SCHEMA_VERSION {
+            loaded.schema_version = PREFS_SCHEMA_VERSION;
+            loaded.sidebar_collapsed = true;
+            loaded.show_inspector = false;
+            loaded.save();
+        }
+        loaded
     }
 
     pub fn save(&self) {
@@ -91,12 +102,69 @@ impl UserPreferences {
             let _ = fs::write(path, json);
         }
     }
+}
 
-    pub fn record_recent(&mut self, path: PathBuf, encrypted: bool) {
-        self.recent_archives.retain(|r| r.path != path);
-        self.recent_archives.insert(0, RecentArchive { path, encrypted });
-        self.recent_archives.truncate(8);
-        self.save();
+/// Command-line launch request (either normal startup or invoked from Windows Explorer's ZipCat menu).
+#[derive(Debug, Clone)]
+pub enum LaunchRequest {
+    Normal(Option<PathBuf>),
+    ShellAction { verb: String, paths: Vec<PathBuf> },
+}
+
+pub fn parse_launch_args() -> LaunchRequest {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        return LaunchRequest::Normal(None);
+    }
+
+    let mut verb: Option<String> = None;
+    let mut listfile: Option<PathBuf> = None;
+    let mut direct_paths: Vec<PathBuf> = Vec::new();
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--shell-action" => {
+                if let Some(v) = args.get(i + 1) {
+                    verb = Some(v.clone());
+                    i += 2;
+                    continue;
+                }
+            }
+            "--listfile" => {
+                if let Some(lf) = args.get(i + 1) {
+                    listfile = Some(PathBuf::from(lf));
+                    i += 2;
+                    continue;
+                }
+            }
+            other => {
+                direct_paths.push(PathBuf::from(other));
+            }
+        }
+        i += 1;
+    }
+
+    if let Some(lf_path) = listfile {
+        if let Ok(content) = fs::read_to_string(&lf_path) {
+            for line in content.lines() {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    direct_paths.push(PathBuf::from(trimmed));
+                }
+            }
+        }
+        // Immediately delete the temporary listfile so no record of accessed paths remains on disk.
+        let _ = fs::remove_file(&lf_path);
+    }
+
+    if let Some(v) = verb {
+        LaunchRequest::ShellAction {
+            verb: v,
+            paths: direct_paths,
+        }
+    } else {
+        LaunchRequest::Normal(direct_paths.into_iter().next())
     }
 }
 
@@ -106,6 +174,7 @@ pub enum SortCol {
     Size,
     Packed,
     Ratio,
+    Modified,
 }
 
 /// Where an Explorer pane is currently navigated: either a real directory on disk
@@ -126,7 +195,6 @@ pub enum PaneLocation {
     },
 }
 
-/// Snapshot address for Back / Forward navigation history.
 #[derive(Clone)]
 pub enum HistoryEntry {
     Local(PathBuf),
@@ -304,8 +372,6 @@ impl ExplorerPane {
         }
     }
 
-    /// Climb up one directory level — stepping out of an archive root directly into
-    /// its parent Windows directory just like 7-Zip!
     pub fn navigate_up(&mut self) -> bool {
         match &self.location {
             PaneLocation::Archive {
@@ -374,7 +440,6 @@ impl ExplorerPane {
         }
     }
 
-    /// Return the selected local `PathBuf`s (checked rows, or focused row if none checked).
     pub fn selected_local_paths(&self) -> Vec<PathBuf> {
         let PaneLocation::Local { items, .. } = &self.location else {
             return Vec::new();
@@ -396,7 +461,6 @@ impl ExplorerPane {
         }
     }
 
-    /// Return the selected virtual archive paths (checked rows, or focused row if none checked).
     pub fn selected_archive_paths(&self) -> Vec<String> {
         let PaneLocation::Archive { tree, subpath, .. } = &self.location else {
             return Vec::new();
@@ -417,8 +481,6 @@ impl ExplorerPane {
         }
     }
 
-    /// If viewing an archive, returns its path; otherwise if a single archive file is selected
-    /// in the local explorer, returns that archive file's path!
     pub fn target_archive_for_action(&self) -> Option<(PathBuf, Option<Passphrase>)> {
         match &self.location {
             PaneLocation::Archive {
@@ -583,7 +645,6 @@ impl InspectorData {
                 };
                 self.badge_encrypted = false;
 
-                // Spawn non-blocking preview + hash
                 let p_prev = item.path.clone();
                 let (ptx, prx) = mpsc::channel();
                 std::thread::spawn(move || {
@@ -704,7 +765,6 @@ pub enum JobCompletion {
     Created {
         archive_path: PathBuf,
         count: usize,
-        encrypted: bool,
     },
     Extracted {
         dest_dir: PathBuf,
@@ -736,12 +796,13 @@ pub struct CompressModalState {
     pub dest_dir: PathBuf,
     pub archive_name: String,
     pub format: ArchiveFormat,
-    pub level_idx: usize, // 0..=4 -> Store..Ultra
+    pub level_idx: usize,
     pub threads: usize,
-    pub split_choice: usize, // 0 = Single, 1 = 100 MiB, 2 = 700 MiB, 3 = 4 GiB
+    pub split_choice: usize,
     pub password: String,
     pub show_password: bool,
     pub encrypt_filenames: bool,
+    pub focus_password: bool,
 }
 
 impl Default for CompressModalState {
@@ -752,12 +813,13 @@ impl Default for CompressModalState {
             dest_dir: default_start_dir(),
             archive_name: "archive.7z".into(),
             format: ArchiveFormat::SevenZip,
-            level_idx: 3, // High
+            level_idx: 3,
             threads: num_threads(),
             split_choice: 0,
             password: String::new(),
             show_password: false,
             encrypt_filenames: true,
+            focus_password: false,
         }
     }
 }
@@ -820,6 +882,7 @@ impl Default for EncryptModalState {
 pub enum UnlockFollowUp {
     BrowseArchive { pane_is_secondary: bool },
     OpenExtractModal,
+    QuickExtractTo { dest_dir: PathBuf },
     RunTest,
 }
 
@@ -842,9 +905,9 @@ pub struct Toast {
 
 pub struct ZipCatApp {
     pub prefs: UserPreferences,
+    pub shell_registered: bool,
     pub tabs: Vec<ExplorerPane>,
     pub active_tab: usize,
-    /// Secondary local/archive pane used when `Dual Pane` mode is toggled on.
     pub secondary_pane: ExplorerPane,
     pub secondary_focused: bool,
 
@@ -868,7 +931,7 @@ pub struct ZipCatApp {
 }
 
 impl ZipCatApp {
-    pub fn new(initial_path: Option<PathBuf>) -> Self {
+    pub fn new(launch: LaunchRequest) -> Self {
         let prefs = UserPreferences::load();
         let start_dir = default_start_dir();
         let secondary_dir = user_pinned_folders()
@@ -879,6 +942,7 @@ impl ZipCatApp {
 
         let mut app = Self {
             prefs,
+            shell_registered: zipcat_sys::is_shell_extension_registered(),
             tabs: vec![ExplorerPane::new_at_dir(start_dir)],
             active_tab: 0,
             secondary_pane: ExplorerPane::new_at_dir(secondary_dir),
@@ -898,19 +962,283 @@ impl ZipCatApp {
             update_banner: None,
         };
 
-        if let Some(path) = initial_path {
-            if path.is_dir() {
-                app.tabs[0].navigate_local(path, false);
-            } else if path.is_file() {
-                if ArchiveFormat::from_path(&path).is_some() {
-                    app.try_enter_archive(path, None, false);
-                } else if let Some(parent) = path.parent() {
-                    app.tabs[0].navigate_local(parent.to_path_buf(), false);
+        match launch {
+            LaunchRequest::Normal(Some(path)) => {
+                app.open_initial_path(path);
+            }
+            LaunchRequest::Normal(None) => {}
+            LaunchRequest::ShellAction { verb, paths } => {
+                app.handle_shell_invocation(&verb, paths);
+            }
+        }
+        if app.prefs.show_inspector {
+            app.sync_inspector();
+        }
+        app
+    }
+
+    fn open_initial_path(&mut self, path: PathBuf) {
+        if path.is_dir() {
+            self.tabs[0].navigate_local(path, false);
+        } else if path.is_file() {
+            if ArchiveFormat::from_path(&path).is_some() {
+                self.try_enter_archive(path, None, false);
+            } else if let Some(parent) = path.parent() {
+                self.tabs[0].navigate_local(parent.to_path_buf(), false);
+                if let Some(name) = path.file_name() {
+                    self.tabs[0].focused = Some(name.to_string_lossy().into_owned());
                 }
             }
         }
-        app.sync_inspector();
-        app
+    }
+
+    fn handle_shell_invocation(&mut self, verb: &str, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        // Navigate the background explorer tab to the directory where the user right-clicked
+        let context_dir = if paths.len() == 1 && paths[0].is_dir() && verb == "open" {
+            paths[0].clone()
+        } else {
+            paths[0]
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(default_start_dir)
+        };
+        self.tabs[0].navigate_local(context_dir.clone(), false);
+
+        match verb {
+            "open" => {
+                self.open_initial_path(paths[0].clone());
+            }
+            "extract-here" => {
+                let arch = paths[0].clone();
+                let dest = arch
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or(context_dir);
+                self.quick_extract_archive(arch, dest, None);
+            }
+            "extract-sub" => {
+                let arch = paths[0].clone();
+                let stem = clean_archive_stem(&arch);
+                let dest = arch
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or(context_dir)
+                    .join(stem);
+                self.quick_extract_archive(arch, dest, None);
+            }
+            "extract-dialog" => {
+                let arch = paths[0].clone();
+                if let Some(name) = arch.file_name() {
+                    self.tabs[0].focused = Some(name.to_string_lossy().into_owned());
+                }
+                self.open_extract_dialog_for_archive(arch, None);
+            }
+            "encrypt-dialog" => {
+                let arch = paths[0].clone();
+                self.encrypt_modal = EncryptModalState {
+                    open: true,
+                    source_archive: Some(arch),
+                    current_passphrase: None,
+                    use_7z_format: true,
+                    new_password: String::new(),
+                    confirm_password: String::new(),
+                    encrypt_filenames: true,
+                    error: None,
+                };
+            }
+            "test" => {
+                let arch = paths[0].clone();
+                if let Err(ZipCatError::Encryption(_)) = list_archive(&arch, None) {
+                    self.unlock_modal = Some(UnlockModalState {
+                        archive_path: arch,
+                        password: String::new(),
+                        error: None,
+                        follow_up: UnlockFollowUp::RunTest,
+                        focus_input: true,
+                    });
+                } else {
+                    self.spawn_test_job(arch, None);
+                }
+            }
+            "quick-7z" => {
+                self.quick_compress_paths(paths, ArchiveFormat::SevenZip);
+            }
+            "quick-zip" => {
+                self.quick_compress_paths(paths, ArchiveFormat::Zip);
+            }
+            "compress-dialog" | "compress-encrypt-dialog" => {
+                let focus_enc = verb == "compress-encrypt-dialog";
+                // Background folder right-click passes the directory itself when creating a new archive
+                let is_bg_dir =
+                    paths.len() == 1 && paths[0].is_dir() && paths[0] == context_dir;
+                let inputs = if is_bg_dir { Vec::new() } else { paths };
+                let base_dir = if is_bg_dir {
+                    context_dir.clone()
+                } else {
+                    inputs
+                        .first()
+                        .and_then(|p| p.parent().map(Path::to_path_buf))
+                        .unwrap_or(context_dir)
+                };
+                let stem = suggested_stem_for_inputs(&inputs, &base_dir);
+                self.compress_modal = CompressModalState {
+                    open: true,
+                    inputs,
+                    dest_dir: base_dir,
+                    archive_name: format!("{stem}.7z"),
+                    format: ArchiveFormat::SevenZip,
+                    level_idx: 3,
+                    threads: self.prefs.default_threads,
+                    split_choice: 0,
+                    password: String::new(),
+                    show_password: false,
+                    encrypt_filenames: true,
+                    focus_password: focus_enc,
+                };
+            }
+            _ => {}
+        }
+    }
+
+    pub fn quick_extract_archive(
+        &mut self,
+        archive_path: PathBuf,
+        dest_dir: PathBuf,
+        passphrase: Option<Passphrase>,
+    ) {
+        if passphrase.is_none() {
+            match list_archive(&archive_path, None) {
+                Err(ZipCatError::Encryption(_)) => {
+                    self.unlock_modal = Some(UnlockModalState {
+                        archive_path,
+                        password: String::new(),
+                        error: None,
+                        follow_up: UnlockFollowUp::QuickExtractTo { dest_dir },
+                        focus_input: true,
+                    });
+                    return;
+                }
+                Ok(summary) if summary.encrypted => {
+                    self.unlock_modal = Some(UnlockModalState {
+                        archive_path,
+                        password: String::new(),
+                        error: None,
+                        follow_up: UnlockFollowUp::QuickExtractTo { dest_dir },
+                        focus_input: true,
+                    });
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        let opts = ExtractOptions {
+            overwrite: OverwriteMode::Overwrite,
+            preserve_motw: self.prefs.preserve_motw,
+            selected_paths: None,
+        };
+        let threads = self.prefs.default_threads;
+        let tracker = ProgressTracker::new();
+        let t_clone = Arc::clone(&tracker);
+        let (tx, rx) = mpsc::channel();
+        let dest_clone = dest_dir.clone();
+
+        std::thread::spawn(move || {
+            let res = extract_archive_with_options(
+                &archive_path,
+                &dest_clone,
+                passphrase.as_ref(),
+                &opts,
+                Some(&t_clone),
+            )
+            .map(|count| JobCompletion::Extracted {
+                dest_dir: dest_clone,
+                count,
+                open_after: false,
+            });
+            let _ = tx.send(res);
+        });
+
+        self.job = Some(RunningJob {
+            title: format!("Extracting to {} ({threads} threads)…", dest_dir.display()),
+            tracker,
+            rx,
+        });
+    }
+
+    fn quick_compress_paths(&mut self, inputs: Vec<PathBuf>, format: ArchiveFormat) {
+        if inputs.is_empty() {
+            return;
+        }
+        let dest_dir = inputs[0]
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(default_start_dir);
+        let stem = suggested_stem_for_inputs(&inputs, &dest_dir);
+        let file_name = format!("{stem}.{}", format.extension());
+        let out_path = dest_dir.join(&file_name);
+        let threads = self.prefs.default_threads;
+        let opts = CreateOptions {
+            format,
+            level: CompressionLevel::Normal,
+            threads,
+            encryption: EncryptOptions::default(),
+            split_volume_bytes: None,
+        };
+
+        let tracker = ProgressTracker::new();
+        let t_clone = Arc::clone(&tracker);
+        let (tx, rx) = mpsc::channel();
+        let out_done = out_path.clone();
+
+        std::thread::spawn(move || {
+            let res =
+                create_archive_with_progress(&out_path, &inputs, &opts, Some(&t_clone)).map(
+                    |count| JobCompletion::Created {
+                        archive_path: out_done,
+                        count,
+                    },
+                );
+            let _ = tx.send(res);
+        });
+
+        self.job = Some(RunningJob {
+            title: format!("Compressing {file_name} ({threads} threads)…"),
+            tracker,
+            rx,
+        });
+    }
+
+    pub fn toggle_shell_extension(&mut self, enable: bool) {
+        let Ok(exe_path) = std::env::current_exe() else {
+            self.show_toast("Unable to resolve current executable path");
+            return;
+        };
+        let dll_path = exe_path.with_file_name("zipcat_shell.dll");
+
+        let res = if enable {
+            zipcat_sys::register_shell_extension(&dll_path, &exe_path)
+        } else {
+            zipcat_sys::unregister_shell_extension()
+        };
+
+        match res {
+            Ok(()) => {
+                self.shell_registered = zipcat_sys::is_shell_extension_registered();
+                self.show_toast(if enable {
+                    "Enabled ZipCat in Windows Explorer context menu"
+                } else {
+                    "Removed ZipCat from Windows Explorer context menu"
+                });
+            }
+            Err(e) => {
+                self.shell_registered = zipcat_sys::is_shell_extension_registered();
+                self.show_toast(format!("Explorer integration failed: {e}"));
+            }
+        }
     }
 
     pub fn active_pane(&self) -> &ExplorerPane {
@@ -930,6 +1258,9 @@ impl ZipCatApp {
     }
 
     pub fn sync_inspector(&mut self) {
+        if !self.prefs.show_inspector {
+            return;
+        }
         let pane_is_sec = self.prefs.dual_pane && self.secondary_focused;
         if pane_is_sec {
             self.inspector.update_from_pane(&self.secondary_pane);
@@ -964,8 +1295,6 @@ impl ZipCatApp {
         self.sync_inspector();
     }
 
-    /// Attempt to open `archive_path` inside the target pane; if encrypted headers require
-    /// a passphrase, open the Unlock modal seamlessly.
     pub fn try_enter_archive(
         &mut self,
         archive_path: PathBuf,
@@ -974,20 +1303,18 @@ impl ZipCatApp {
     ) {
         match list_archive(&archive_path, passphrase.as_ref()) {
             Ok(summary) => {
-                let enc = summary.encrypted;
                 let pane = if pane_is_secondary {
                     &mut self.secondary_pane
                 } else {
                     &mut self.tabs[self.active_tab]
                 };
                 pane.open_archive_loaded(
-                    archive_path.clone(),
+                    archive_path,
                     summary,
                     String::new(),
                     passphrase,
                     true,
                 );
-                self.prefs.record_recent(archive_path, enc);
                 self.sync_inspector();
             }
             Err(ZipCatError::Encryption(_)) => {
@@ -1008,17 +1335,7 @@ impl ZipCatApp {
     pub fn open_compress_dialog_for_selection(&mut self, focus_encrypt: bool) {
         let inputs = self.active_pane().selected_local_paths();
         let base_dir = self.active_pane().base_local_dir();
-        let stem = if inputs.len() == 1 {
-            inputs[0]
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "archive".into())
-        } else {
-            base_dir
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "archive".into())
-        };
+        let stem = suggested_stem_for_inputs(&inputs, &base_dir);
 
         self.compress_modal = CompressModalState {
             open: true,
@@ -1032,10 +1349,8 @@ impl ZipCatApp {
             password: String::new(),
             show_password: false,
             encrypt_filenames: true,
+            focus_password: focus_encrypt,
         };
-        if focus_encrypt {
-            self.compress_modal.encrypt_filenames = true;
-        }
     }
 
     pub fn open_extract_dialog(&mut self) {
@@ -1043,8 +1358,14 @@ impl ZipCatApp {
             self.show_toast("Select or open an archive to extract");
             return;
         };
+        self.open_extract_dialog_for_archive(archive_path, pw);
+    }
 
-        // If the archive has encrypted headers and isn't unlocked yet, prompt first
+    pub fn open_extract_dialog_for_archive(
+        &mut self,
+        archive_path: PathBuf,
+        pw: Option<Passphrase>,
+    ) {
         if pw.is_none()
             && let Err(ZipCatError::Encryption(_)) = list_archive(&archive_path, None)
         {
@@ -1058,25 +1379,14 @@ impl ZipCatApp {
             return;
         }
 
-        let selected_paths = if self.active_pane().is_in_archive() && !self.active_pane().checked.is_empty() {
-            self.active_pane().selected_archive_paths()
-        } else {
-            Vec::new()
-        };
+        let selected_paths =
+            if self.active_pane().is_in_archive() && !self.active_pane().checked.is_empty() {
+                self.active_pane().selected_archive_paths()
+            } else {
+                Vec::new()
+            };
 
-        let stem = archive_path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "extracted".into());
-        let clean_stem = stem
-            .trim_end_matches(".001")
-            .trim_end_matches(".tar.zst")
-            .trim_end_matches(".tar.gz")
-            .trim_end_matches(".tzst")
-            .trim_end_matches(".tgz")
-            .trim_end_matches(".7z")
-            .trim_end_matches(".zip")
-            .trim_end_matches(".tar");
+        let clean_stem = clean_archive_stem(&archive_path);
         let parent = archive_path
             .parent()
             .map(Path::to_path_buf)
@@ -1109,7 +1419,6 @@ impl ZipCatApp {
                 error: None,
             };
         } else {
-            // No archive open/selected -> open Compress dialog focused on creating an encrypted archive!
             self.open_compress_dialog_for_selection(true);
         }
     }
@@ -1179,7 +1488,8 @@ impl ZipCatApp {
             return;
         }
 
-        let out_path = Path::new(&self.compress_modal.dest_dir).join(&self.compress_modal.archive_name);
+        let out_path =
+            Path::new(&self.compress_modal.dest_dir).join(&self.compress_modal.archive_name);
         let level = CompressionLevel::ALL
             .get(self.compress_modal.level_idx)
             .copied()
@@ -1190,8 +1500,8 @@ impl ZipCatApp {
             3 => Some(4092 * 1024 * 1024),
             _ => None,
         };
-        let encrypted = !self.compress_modal.password.is_empty();
-        let passphrase = encrypted.then(|| Passphrase::new(self.compress_modal.password.clone()));
+        let passphrase = (!self.compress_modal.password.is_empty())
+            .then(|| Passphrase::new(self.compress_modal.password.clone()));
         let opts = CreateOptions {
             format: self.compress_modal.format,
             level,
@@ -1219,13 +1529,13 @@ impl ZipCatApp {
         };
 
         std::thread::spawn(move || {
-            let res = create_archive_with_progress(&out_path, &inputs, &opts, Some(&t_clone)).map(
-                |count| JobCompletion::Created {
-                    archive_path: out_for_done,
-                    count,
-                    encrypted,
-                },
-            );
+            let res =
+                create_archive_with_progress(&out_path, &inputs, &opts, Some(&t_clone)).map(
+                    |count| JobCompletion::Created {
+                        archive_path: out_for_done,
+                        count,
+                    },
+                );
             let _ = tx.send(res);
         });
 
@@ -1263,13 +1573,18 @@ impl ZipCatApp {
         let dest_clone = dest.clone();
 
         std::thread::spawn(move || {
-            let res =
-                extract_archive_with_options(&arch, &dest_clone, pw.as_ref(), &opts, Some(&t_clone))
-                    .map(|count| JobCompletion::Extracted {
-                        dest_dir: dest_clone,
-                        count,
-                        open_after,
-                    });
+            let res = extract_archive_with_options(
+                &arch,
+                &dest_clone,
+                pw.as_ref(),
+                &opts,
+                Some(&t_clone),
+            )
+            .map(|count| JobCompletion::Extracted {
+                dest_dir: dest_clone,
+                count,
+                open_after,
+            });
             let _ = tx.send(res);
         });
 
@@ -1292,11 +1607,12 @@ impl ZipCatApp {
             self.encrypt_modal.error = Some("Passphrases do not match.".into());
             return;
         }
-        let target_format = if self.encrypt_modal.use_7z_format || self.encrypt_modal.encrypt_filenames {
-            ArchiveFormat::SevenZip
-        } else {
-            ArchiveFormat::Zip
-        };
+        let target_format =
+            if self.encrypt_modal.use_7z_format || self.encrypt_modal.encrypt_filenames {
+                ArchiveFormat::SevenZip
+            } else {
+                ArchiveFormat::Zip
+            };
         let target_path = if ArchiveFormat::from_path(&src_arch) == Some(target_format) {
             src_arch.clone()
         } else {
@@ -1306,7 +1622,8 @@ impl ZipCatApp {
         let cur_pw = self.encrypt_modal.current_passphrase.clone();
         let new_pw = Passphrase::new(self.encrypt_modal.new_password.clone());
         let new_pw_for_done = new_pw.clone();
-        let enc_names = self.encrypt_modal.encrypt_filenames && target_format.supports_filename_encryption();
+        let enc_names =
+            self.encrypt_modal.encrypt_filenames && target_format.supports_filename_encryption();
         let threads = self.prefs.default_threads;
         let opts = CreateOptions {
             format: target_format,
@@ -1326,12 +1643,13 @@ impl ZipCatApp {
         let tgt_clone = target_path.clone();
 
         std::thread::spawn(move || {
-            let res = reencrypt_archive(&src_arch, &tgt_clone, cur_pw.as_ref(), &opts, Some(&t_clone))
-                .map(|count| JobCompletion::Reencrypted {
-                    archive_path: tgt_clone,
-                    passphrase: Some(new_pw_for_done),
-                    count,
-                });
+            let res =
+                reencrypt_archive(&src_arch, &tgt_clone, cur_pw.as_ref(), &opts, Some(&t_clone))
+                    .map(|count| JobCompletion::Reencrypted {
+                        archive_path: tgt_clone,
+                        passphrase: Some(new_pw_for_done),
+                        count,
+                    });
             let _ = tx.send(res);
         });
 
@@ -1368,11 +1686,12 @@ impl ZipCatApp {
                 let (tx, rx) = mpsc::channel();
 
                 std::thread::spawn(move || {
-                    let res = delete_entries(&arch, &targets, pw.as_ref(), Some(&t_clone)).map(|n| {
-                        JobCompletion::Modified {
-                            message: format!("Removed {n} item(s) from archive"),
-                        }
-                    });
+                    let res =
+                        delete_entries(&arch, &targets, pw.as_ref(), Some(&t_clone)).map(|n| {
+                            JobCompletion::Modified {
+                                message: format!("Removed {n} item(s) from archive"),
+                            }
+                        });
                     let _ = tx.send(res);
                 });
 
@@ -1406,7 +1725,6 @@ impl ZipCatApp {
         }
     }
 
-    /// Dual-Pane transfer: add selected local files from one pane directly into the other pane's archive!
     pub fn transfer_local_into_archive(
         &mut self,
         inputs: Vec<PathBuf>,
@@ -1428,11 +1746,16 @@ impl ZipCatApp {
         let threads = self.prefs.default_threads;
 
         std::thread::spawn(move || {
-            let res =
-                add_paths_to_archive(&archive_path, &inputs, &subpath, passphrase.as_ref(), Some(&t_clone))
-                    .map(|n| JobCompletion::Modified {
-                        message: format!("Added {n} file(s) into archive"),
-                    });
+            let res = add_paths_to_archive(
+                &archive_path,
+                &inputs,
+                &subpath,
+                passphrase.as_ref(),
+                Some(&t_clone),
+            )
+            .map(|n| JobCompletion::Modified {
+                message: format!("Added {n} file(s) into archive"),
+            });
             let _ = tx.send(res);
         });
 
@@ -1471,7 +1794,7 @@ impl ZipCatApp {
     }
 
     pub fn poll_background_tasks(&mut self, ctx: &eframe::egui::Context) {
-        if self.inspector.poll() {
+        if self.prefs.show_inspector && self.inspector.poll() {
             ctx.request_repaint();
         }
 
@@ -1519,9 +1842,7 @@ impl ZipCatApp {
                 Ok(JobCompletion::Created {
                     archive_path,
                     count,
-                    encrypted,
                 }) => {
-                    self.prefs.record_recent(archive_path.clone(), encrypted);
                     self.tabs[self.active_tab].refresh();
                     self.secondary_pane.refresh();
                     self.sync_inspector();
@@ -1539,13 +1860,18 @@ impl ZipCatApp {
                     self.tabs[self.active_tab].refresh();
                     self.secondary_pane.refresh();
                     self.sync_inspector();
-                    self.show_toast(format!("Extracted {count} file(s) to {}", dest_dir.display()));
+                    self.show_toast(format!(
+                        "Extracted {count} file(s) to {}",
+                        dest_dir.display()
+                    ));
                     if open_after {
                         reveal_in_explorer(&dest_dir, false);
                     }
                 }
                 Ok(JobCompletion::Tested { count }) => {
-                    self.show_toast(format!("Integrity OK — verified {count} file(s) with zero errors"));
+                    self.show_toast(format!(
+                        "Integrity OK — verified {count} file(s) with zero errors"
+                    ));
                 }
                 Ok(JobCompletion::Modified { message }) => {
                     self.tabs[self.active_tab].refresh();
@@ -1558,7 +1884,6 @@ impl ZipCatApp {
                     passphrase,
                     count,
                 }) => {
-                    self.prefs.record_recent(archive_path.clone(), true);
                     let is_sec = self.prefs.dual_pane && self.secondary_focused;
                     self.try_enter_archive(archive_path, passphrase, is_sec);
                     self.show_toast(format!("Encrypted {count} file(s) with AES-256"));
@@ -1574,6 +1899,48 @@ impl ZipCatApp {
                 }
             }
         }
+    }
+}
+
+fn clean_archive_stem(archive_path: &Path) -> String {
+    let raw = archive_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "extracted".into());
+    let s = raw
+        .trim_end_matches(".001")
+        .trim_end_matches(".tar.zst")
+        .trim_end_matches(".tar.gz")
+        .trim_end_matches(".tzst")
+        .trim_end_matches(".tgz")
+        .trim_end_matches(".7z")
+        .trim_end_matches(".zip")
+        .trim_end_matches(".tar");
+    if s.is_empty() {
+        "extracted".into()
+    } else {
+        s.to_owned()
+    }
+}
+
+fn suggested_stem_for_inputs(inputs: &[PathBuf], fallback_dir: &Path) -> String {
+    if inputs.len() == 1 {
+        if inputs[0].is_dir() {
+            inputs[0]
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "archive".into())
+        } else {
+            inputs[0]
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "archive".into())
+        }
+    } else {
+        fallback_dir
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "archive".into())
     }
 }
 

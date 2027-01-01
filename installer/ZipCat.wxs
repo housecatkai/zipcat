@@ -22,6 +22,64 @@
       <Directory Id="INSTALLFOLDER" Name="ZipCat">
         <Component Id="GuiExe">
           <File Id="ZipCatExe" Source="$(BinDir)\zipcat.exe" KeyPath="yes" />
+
+          <!-- ZipCat.Archive ProgID & OpenWithProgids for Windows Explorer -->
+          <RegistryValue Root="HKLM"
+                         Key="Software\Classes\ZipCat.Archive"
+                         Type="string"
+                         Value="ZipCat Archive" />
+          <RegistryValue Root="HKLM"
+                         Key="Software\Classes\ZipCat.Archive\DefaultIcon"
+                         Type="string"
+                         Value="&quot;[INSTALLFOLDER]zipcat.exe&quot;,0" />
+          <RegistryValue Root="HKLM"
+                         Key="Software\Classes\ZipCat.Archive\shell\open\command"
+                         Type="string"
+                         Value="&quot;[INSTALLFOLDER]zipcat.exe&quot; &quot;%1&quot;" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.7z\OpenWithProgids" Name="ZipCat.Archive" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.zip\OpenWithProgids" Name="ZipCat.Archive" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.tar\OpenWithProgids" Name="ZipCat.Archive" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.gz\OpenWithProgids" Name="ZipCat.Archive" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.tgz\OpenWithProgids" Name="ZipCat.Archive" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.zst\OpenWithProgids" Name="ZipCat.Archive" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.tzst\OpenWithProgids" Name="ZipCat.Archive" Type="string" Value="" />
+        </Component>
+
+        <!-- Native COM IContextMenu Windows Explorer Shell Extension -->
+        <Component Id="ShellExtDll" Guid="3E8B42D1-6A5C-4891-9F1E-7C2D5A8B4019">
+          <File Id="ZipCatShellDll" Source="$(BinDir)\zipcat_shell.dll" KeyPath="yes" />
+
+          <RegistryValue Root="HKLM"
+                         Key="Software\Classes\CLSID\{8E4C7A21-5F3B-4D92-A6C1-2B8E9D4F1A73}"
+                         Type="string"
+                         Value="ZipCat Shell Extension" />
+          <RegistryValue Root="HKLM"
+                         Key="Software\Classes\CLSID\{8E4C7A21-5F3B-4D92-A6C1-2B8E9D4F1A73}\InprocServer32"
+                         Type="string"
+                         Value="[INSTALLFOLDER]zipcat_shell.dll" />
+          <RegistryValue Root="HKLM"
+                         Key="Software\Classes\CLSID\{8E4C7A21-5F3B-4D92-A6C1-2B8E9D4F1A73}\InprocServer32"
+                         Name="ThreadingModel"
+                         Type="string"
+                         Value="Apartment" />
+
+          <RegistryValue Root="HKLM"
+                         Key="Software\Classes\*\shellex\ContextMenuHandlers\ZipCat"
+                         Type="string"
+                         Value="{8E4C7A21-5F3B-4D92-A6C1-2B8E9D4F1A73}" />
+          <RegistryValue Root="HKLM"
+                         Key="Software\Classes\Directory\shellex\ContextMenuHandlers\ZipCat"
+                         Type="string"
+                         Value="{8E4C7A21-5F3B-4D92-A6C1-2B8E9D4F1A73}" />
+          <RegistryValue Root="HKLM"
+                         Key="Software\Classes\Directory\Background\shellex\ContextMenuHandlers\ZipCat"
+                         Type="string"
+                         Value="{8E4C7A21-5F3B-4D92-A6C1-2B8E9D4F1A73}" />
+          <RegistryValue Root="HKLM"
+                         Key="Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved"
+                         Name="{8E4C7A21-5F3B-4D92-A6C1-2B8E9D4F1A73}"
+                         Type="string"
+                         Value="ZipCat Shell Extension" />
         </Component>
 
         <Component Id="CliExe">
@@ -71,6 +129,7 @@
 
     <Feature Id="MainFeature" Title="ZipCat" Level="1">
       <ComponentRef Id="GuiExe" />
+      <ComponentRef Id="ShellExtDll" />
       <ComponentRef Id="CliExe" />
       <ComponentRef Id="ReadmeDoc" />
       <ComponentRef Id="LicenseDoc" />

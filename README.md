@@ -9,7 +9,7 @@
   <em>Archiving, extraction, and AES-256 content + filename encryption — with a modern Obsidian &amp; Orange UI.</em>
 </p>
 
-> **Status: v0.1.2 (BETA)** — Active development. Full 7-Zip-style File & Archive Explorer GUI (`zipcat`), CLI (`zc`), and silent auto-updater are live.
+> **Status: v0.1.3 (BETA)** — Active development. 7-Zip-style File & Archive Explorer GUI (`zipcat`), native Windows Explorer Shell Extension (`zipcat_shell.dll`), CLI (`zc`), and silent auto-updater are live.
 
 ---
 
@@ -19,7 +19,8 @@
 - **Broad Format Support**: Read, extract, and create `.7z`, `.zip`, `.tar`, `.tar.gz`, `.tar.zst` (with `.tar.xz`, `.tar.bz2`, `.rar`, `.iso`, `.cab`, and `.wim` on the roadmap).
 - **Multi-Threaded Engine**: Powered by `rayon` and parallel codecs so compression, extraction, and verification saturate modern CPUs without freezing the UI.
 - **Content & Filename Encryption**: AES-256 encryption with **7z encrypted headers** (hiding filenames and folder structure without the passphrase), WinZip AES-256 for `.zip`, zeroized secret buffers, and automatic **ZipSlip** path-traversal protection.
-- **Obsidian & Orange UI**: Dark (default), True-Black OLED, and Light themes with native Windows `Segoe UI` typography.
+- **Obsidian & Orange UI**: Dark (default), True-Black OLED, and Light themes with native Windows `Segoe UI` typography, resizable dynamically adapting columns, collapsed-by-default rail, and zero accessed-file history logging.
+- **Windows Explorer Context Menu (`zipcat_shell.dll`)**: Native Rust COM shell extension adding **Extract**, **Add / Compress**, **Encrypt (AES-256)**, and **Test Integrity** right inside Windows Explorer.
 - **Silent Auto-Updater**: Automatically checks GitHub Releases on launch, verifies SHA-256 checksums, and upgrades seamlessly (supporting both MSI and Portable ZIP installations).
 
 ---
@@ -64,6 +65,7 @@ zc update
 | `zipcat-core` | Library | Unified archive VFS, format codecs, multi-threaded engine, AES-256 encryption, ZipSlip guard, and hashing |
 | `zipcat-sys` | Library | Audited Windows integration (Mark-of-the-Web `Zone.Identifier`, shell helpers) |
 | `zipcat-gui` | `zipcat.exe` | Native Rust desktop GUI (`eframe` / `egui` on `glow`) |
+| `zipcat-shell` | `zipcat_shell.dll` | Native Windows Explorer COM context-menu shell extension (`IContextMenu`) |
 | `zipcat-cli` | `zc.exe` | Fast scriptable command-line interface |
 
 ---

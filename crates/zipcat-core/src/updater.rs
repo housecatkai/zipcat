@@ -249,11 +249,13 @@ pub fn launch_installer(package_path: &Path, mode: InstallMode) -> Result<(), Zi
                 "$ErrorActionPreference = 'SilentlyContinue'\n\
                  try {{ Wait-Process -Id {pid} -Timeout 15 }} catch {{}}\n\
                  Start-Sleep -Milliseconds 300\n\
-                 Copy-Item -Path '{}/*' -Destination '{}' -Recurse -Force\n\
-                 Start-Process -FilePath '{}'\n",
-                stage_dir.display(),
-                install_dir.display(),
-                exe.display(),
+                 Remove-Item -Path '{install}\\*.dll.old' -Force\n\
+                 Get-ChildItem -Path '{install}\\*.dll' | ForEach-Object {{ Rename-Item -Path $_.FullName -NewName ($_.Name + '.old') -Force }}\n\
+                 Copy-Item -Path '{stage}/*' -Destination '{install}' -Recurse -Force\n\
+                 Start-Process -FilePath '{exe}'\n",
+                stage = stage_dir.display(),
+                install = install_dir.display(),
+                exe = exe.display(),
             );
             fs::write(&script_path, script)?;
 

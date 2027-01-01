@@ -57,7 +57,7 @@ jobs:
           $version = '${{ steps.meta.outputs.version }}'
           $zipName = "zipcat-$version-x86_64-pc-windows-msvc.zip"
           $stage = New-Item -ItemType Directory -Path dist/zipcat-portable -Force
-          Copy-Item target/release/zipcat.exe, target/release/zc.exe $stage
+          Copy-Item target/release/zipcat.exe, target/release/zc.exe, target/release/zipcat_shell.dll $stage
           New-Item -ItemType Directory -Path "$stage/assets" -Force | Out-Null
           Copy-Item assets/logo.svg, assets/zipcat.ico "$stage/assets"
           Copy-Item README.md, LICENSE, CHANGELOG.md $stage

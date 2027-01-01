@@ -30,7 +30,7 @@ try {
     if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
 
-    Copy-Item target\release\zipcat.exe, target\release\zc.exe $stage
+    Copy-Item target\release\zipcat.exe, target\release\zc.exe, target\release\zipcat_shell.dll $stage
     New-Item -ItemType Directory -Path (Join-Path $stage 'assets') -Force | Out-Null
     Copy-Item assets\logo.svg, assets\zipcat.ico (Join-Path $stage 'assets')
     Copy-Item README.md, LICENSE, CHANGELOG.md $stage

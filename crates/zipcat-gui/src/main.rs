@@ -13,13 +13,13 @@ use std::path::PathBuf;
 use eframe::egui;
 use zipcat_core::{ArchiveFormat, RELEASE_CHANNEL};
 
-use crate::state::{PaneLocation, ZipCatApp};
+use crate::state::{PaneLocation, ZipCatApp, parse_launch_args};
 
 const DEFAULT_WINDOW_SIZE: egui::Vec2 = egui::vec2(1220.0, 740.0);
 const MIN_WINDOW_SIZE: egui::Vec2 = egui::vec2(820.0, 500.0);
 
 fn main() -> eframe::Result {
-    let initial_path = std::env::args_os().nth(1).map(PathBuf::from);
+    let launch = parse_launch_args();
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
@@ -43,7 +43,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             theme::install_windows_fonts(&cc.egui_ctx);
-            let app = ZipCatApp::new(initial_path);
+            let app = ZipCatApp::new(launch);
             app.prefs.theme.apply(&cc.egui_ctx);
             Ok(Box::new(app))
         }),

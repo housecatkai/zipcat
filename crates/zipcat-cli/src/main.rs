@@ -74,6 +74,18 @@ enum Command {
         #[arg(long)]
         check_only: bool,
     },
+    /// Register or unregister the Windows Explorer context-menu shell extension
+    Shell {
+        #[arg(value_enum)]
+        action: ShellActionArg,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ShellActionArg {
+    Register,
+    Unregister,
+    Status,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -197,6 +209,29 @@ fn main() -> Result<()> {
                 }
             }
         }
+        Command::Shell { action } => match action {
+            ShellActionArg::Register => {
+                let exe_dir = std::env::current_exe()?
+                    .parent()
+                    .ok_or_else(|| anyhow::anyhow!("cannot resolve install directory"))?
+                    .to_path_buf();
+                let dll = exe_dir.join("zipcat_shell.dll");
+                let gui_exe = exe_dir.join("zipcat.exe");
+                zipcat_sys::register_shell_extension(&dll, &gui_exe)?;
+                println!("Registered ZipCat Windows Explorer shell extension.");
+            }
+            ShellActionArg::Unregister => {
+                zipcat_sys::unregister_shell_extension()?;
+                println!("Unregistered ZipCat Windows Explorer shell extension.");
+            }
+            ShellActionArg::Status => {
+                if zipcat_sys::is_shell_extension_registered() {
+                    println!("ZipCat Windows Explorer shell extension: REGISTERED");
+                } else {
+                    println!("ZipCat Windows Explorer shell extension: NOT REGISTERED");
+                }
+            }
+        },
     }
     Ok(())
 }

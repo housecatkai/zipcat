@@ -243,7 +243,7 @@ fn render_compress_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
 
                     ui.add_enabled_ui(fmt.supports_encryption(), |ui| {
                         ui.horizontal(|ui| {
-                            ui.add_sized(
+                            let pw_edit = ui.add_sized(
                                 [ui.available_width() - 62.0, 28.0],
                                 egui::TextEdit::singleline(&mut app.compress_modal.password)
                                     .password(!app.compress_modal.show_password)
@@ -251,6 +251,10 @@ fn render_compress_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
                                         "Passphrase (optional — leave blank for unencrypted)…",
                                     ),
                             );
+                            if app.compress_modal.focus_password {
+                                pw_edit.request_focus();
+                                app.compress_modal.focus_password = false;
+                            }
                             let toggle_lbl = if app.compress_modal.show_password {
                                 "Hide"
                             } else {
@@ -608,6 +612,9 @@ fn render_unlock_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                     app.try_enter_archive(state.archive_path, Some(pw), is_sec);
                     app.open_extract_dialog();
                 }
+                UnlockFollowUp::QuickExtractTo { dest_dir } => {
+                    app.quick_extract_archive(state.archive_path, dest_dir, Some(pw));
+                }
                 UnlockFollowUp::RunTest => {
                     app.spawn_test_job(state.archive_path, Some(pw));
                 }
@@ -772,6 +779,36 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
                     }
                 });
             });
+            ui.separator();
+
+            // Row 5: Windows Explorer Shell Extension
+            let mut desired_shell = app.shell_registered;
+            let mut toggle_shell = false;
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Windows Explorer Context Menu")
+                            .size(13.0)
+                            .strong()
+                            .color(p.text_primary),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Show ZipCat Extract, Compress, Encrypt, and Test actions on right-click.",
+                        )
+                        .size(11.5)
+                        .color(p.text_weak),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::toggle_switch(ui, &mut desired_shell, p).changed() {
+                        toggle_shell = true;
+                    }
+                });
+            });
+            if toggle_shell {
+                app.toggle_shell_extension(desired_shell);
+            }
             ui.separator();
 
             // Row 5: Version & Auto-Updater

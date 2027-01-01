@@ -1,12 +1,16 @@
-//! Custom borderless window chrome: 8-edge resize, 38px multi-tab titlebar,
-//! primary 7-Zip-style action ribbon, slim collapsible sidebar, and status bar.
+//! Clean, distraction-free window chrome:
+//! - 8-direction borderless resize grips + subtle 1px frame border
+//! - 38px Titlebar with ZipCat mark, multi-tab Explorer strip, theme toggle, and window controls
+//! - Responsive Action Ribbon that adapts dynamically to window width
+//! - Collapsed-by-default left rail (zero file/archive history logging)
+//! - Minimal, quiet 26px Status Bar.
 
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontFamily, FontId, Id, Layout, Margin, Pos2, Rect,
     RichText, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2,
 };
 use zipcat_core::RELEASE_CHANNEL;
-use zipcat_core::fs_nav::PinnedKind;
+use zipcat_core::fs_nav::{PinnedKind, format_bytes};
 
 use crate::logo;
 use crate::state::{PaneLocation, ZipCatApp};
@@ -86,7 +90,7 @@ pub fn render_titlebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
             egui::Frame::new()
                 .fill(p.titlebar_bg)
                 .inner_margin(Margin {
-                    left: 10,
+                    left: 12,
                     right: 0,
                     top: 0,
                     bottom: 0,
@@ -102,7 +106,7 @@ pub fn render_titlebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
 
-                // Brand Logo + Name + BETA pill
+                // Brand Logo + Name + subtle BETA pill
                 let logo_id = Id::new("zipcat-titlebar-logo");
                 let logo_tex = ui
                     .data(|d| d.get_temp::<TextureHandle>(logo_id))
@@ -115,29 +119,29 @@ pub fn render_titlebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                         ui.data_mut(|d| d.insert_temp(logo_id, tex.clone()));
                         tex
                     });
-                ui.add(egui::Image::new(&logo_tex).fit_to_exact_size(Vec2::new(21.0, 21.0)));
+                ui.add(egui::Image::new(&logo_tex).fit_to_exact_size(Vec2::new(20.0, 20.0)));
                 ui.label(
                     RichText::new("ZipCat")
-                        .size(14.0)
+                        .size(13.8)
                         .strong()
                         .color(p.text_primary),
                 );
                 egui::Frame::new()
-                    .fill(ACCENT.gamma_multiply(0.16))
+                    .fill(ACCENT.gamma_multiply(0.14))
                     .corner_radius(CornerRadius::same(4))
                     .inner_margin(Margin::symmetric(5, 1))
                     .show(ui, |ui| {
                         ui.label(
                             RichText::new(RELEASE_CHANNEL)
-                                .size(10.0)
+                                .size(9.8)
                                 .strong()
                                 .color(p.accent_text),
                         );
                     });
 
-                ui.add_space(6.0);
+                ui.add_space(8.0);
 
-                // Multi-Tab Strip (Archive & Folder Explorer Tabs)
+                // Multi-Tab Strip
                 let mut switch_to = None;
                 let mut close_idx = None;
                 let tab_count = app.tabs.len();
@@ -150,6 +154,7 @@ pub fn render_titlebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
 
                     let tab_resp = draw_titlebar_tab(
                         ui,
+                        idx,
                         &title,
                         is_active,
                         is_arch,
@@ -185,7 +190,7 @@ pub fn render_titlebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                     plus_rect.center(),
                     egui::Align2::CENTER_CENTER,
                     "+",
-                    FontId::proportional(16.0),
+                    FontId::proportional(15.5),
                     if plus_resp.hovered() {
                         p.text_primary
                     } else {
@@ -196,8 +201,8 @@ pub fn render_titlebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                     app.add_new_tab();
                 }
 
-                // Remaining titlebar drag region + right window buttons
-                let remaining = (ui.available_width() - 205.0).max(12.0);
+                // Drag area + Right window controls
+                let remaining = (ui.available_width() - 200.0).max(12.0);
                 let (_, drag_resp) =
                     ui.allocate_exact_size(Vec2::new(remaining, 38.0), Sense::click_and_drag());
                 if drag_resp.double_clicked() {
@@ -238,8 +243,10 @@ struct TabHit {
     clicked_close: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_titlebar_tab(
     ui: &mut Ui,
+    tab_idx: usize,
     title: &str,
     active: bool,
     is_archive: bool,
@@ -247,28 +254,28 @@ fn draw_titlebar_tab(
     closable: bool,
     p: &Palette,
 ) -> TabHit {
-    let font = FontId::proportional(12.3);
+    let font = FontId::proportional(12.2);
     let text_w = ui
         .fonts(|f| f.layout_no_wrap(title.to_owned(), font.clone(), p.text_primary))
         .size()
         .x
         .min(155.0);
-    let extra = 26.0 + if closable { 18.0 } else { 0.0 };
-    let tab_w = (text_w + extra).clamp(96.0, 210.0);
+    let extra = 28.0 + if closable { 18.0 } else { 0.0 };
+    let tab_w = (text_w + extra).clamp(96.0, 205.0);
 
     let (outer, _) = ui.allocate_exact_size(Vec2::new(tab_w, 38.0), Sense::hover());
-    let tab_rect = Rect::from_min_max(Pos2::new(outer.left(), outer.bottom() - 32.0), outer.max);
+    let tab_rect = Rect::from_min_max(Pos2::new(outer.left(), outer.bottom() - 31.0), outer.max);
 
     let close_rect = Rect::from_center_size(
         Pos2::new(tab_rect.right() - 13.0, tab_rect.center().y),
         Vec2::new(16.0, 16.0),
     );
     let close_resp = if closable {
-        Some(ui.interact(close_rect, ui.id().with(title).with("close"), Sense::click()))
+        Some(ui.interact(close_rect, ui.id().with(("tab_close", tab_idx)), Sense::click()))
     } else {
         None
     };
-    let tab_resp = ui.interact(tab_rect, ui.id().with(title).with("tab"), Sense::click());
+    let tab_resp = ui.interact(tab_rect, ui.id().with(("tab_body", tab_idx)), Sense::click());
 
     let top_round = CornerRadius {
         nw: 6,
@@ -284,7 +291,6 @@ fn draw_titlebar_tab(
             Stroke::new(1.0_f32, p.border_surf),
             StrokeKind::Inside,
         );
-        // Cover bottom border seam so active tab merges cleanly into the ribbon below
         ui.painter().line_segment(
             [
                 Pos2::new(tab_rect.left() + 1.0, tab_rect.bottom()),
@@ -292,10 +298,9 @@ fn draw_titlebar_tab(
             ],
             Stroke::new(2.0_f32, p.panel_bg),
         );
-        // 2px Housecat Orange top bar
         let accent_bar = Rect::from_min_max(
-            Pos2::new(tab_rect.left() + 9.0, tab_rect.top()),
-            Pos2::new(tab_rect.right() - 9.0, tab_rect.top() + 2.0),
+            Pos2::new(tab_rect.left() + 10.0, tab_rect.top()),
+            Pos2::new(tab_rect.right() - 10.0, tab_rect.top() + 2.0),
         );
         ui.painter()
             .rect_filled(accent_bar, CornerRadius::same(1), ACCENT);
@@ -389,7 +394,6 @@ fn draw_titlebar_tab(
 }
 
 fn draw_window_controls(ui: &mut Ui, ctx: &egui::Context, is_maximized: bool, p: &Palette) {
-    // Close
     let (c_rect, c_resp) = ui.allocate_exact_size(Vec2::new(44.0, 38.0), Sense::click());
     if c_resp.hovered() {
         ui.painter()
@@ -414,7 +418,6 @@ fn draw_window_controls(ui: &mut Ui, ctx: &egui::Context, is_maximized: bool, p:
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
-    // Maximize / Restore
     let (m_rect, m_resp) = ui.allocate_exact_size(Vec2::new(44.0, 38.0), Sense::click());
     if m_resp.hovered() {
         ui.painter().rect_filled(m_rect, 0.0, p.ctrl_hover);
@@ -445,7 +448,6 @@ fn draw_window_controls(ui: &mut Ui, ctx: &egui::Context, is_maximized: bool, p:
         ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized));
     }
 
-    // Minimize
     let (n_rect, n_resp) = ui.allocate_exact_size(Vec2::new(44.0, 38.0), Sense::click());
     if n_resp.hovered() {
         ui.painter().rect_filled(n_rect, 0.0, p.ctrl_hover);
@@ -467,29 +469,31 @@ fn draw_window_controls(ui: &mut Ui, ctx: &egui::Context, is_maximized: bool, p:
     }
 }
 
-/// Primary Action Ribbon matching `mockup/zipcat-mockup.html`.
+/// Responsive Primary Action Ribbon.
 pub fn render_action_ribbon(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
     let has_target_archive = app.active_pane().target_archive_for_action().is_some();
+    let win_w = ctx.screen_rect().width();
+    let compact_ribbon = win_w < 930.0;
 
     egui::TopBottomPanel::top("action_ribbon")
         .exact_height(46.0)
         .frame(
             egui::Frame::new()
                 .fill(p.panel_bg)
-                .inner_margin(Margin::symmetric(12, 8)),
+                .inner_margin(Margin::symmetric(14, 8)),
         )
         .show(ctx, |ui| {
             let rect = ui.max_rect();
             ui.painter().line_segment(
                 [
-                    Pos2::new(rect.left() - 12.0, rect.bottom() + 8.0),
-                    Pos2::new(rect.right() + 12.0, rect.bottom() + 8.0),
+                    Pos2::new(rect.left() - 14.0, rect.bottom() + 8.0),
+                    Pos2::new(rect.right() + 14.0, rect.bottom() + 8.0),
                 ],
                 Stroke::new(1.0_f32, p.border_surf),
             );
 
             ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().item_spacing.x = 7.0;
 
                 if theme::primary_button(ui, has_target_archive, Some(icon::EXTRACT), "Extract")
                     .on_hover_text("Extract opened or selected archive")
@@ -498,15 +502,10 @@ pub fn render_action_ribbon(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palett
                     app.open_extract_dialog();
                 }
 
-                if theme::action_button(
-                    ui,
-                    true,
-                    Some(icon::ADD),
-                    Some(ACCENT),
-                    "Add / Compress",
-                )
-                .on_hover_text("Create a new archive from selected files or add files")
-                .clicked()
+                let add_label = if compact_ribbon { "Compress" } else { "Add / Compress" };
+                if theme::action_button(ui, true, Some(icon::ADD), Some(ACCENT), add_label)
+                    .on_hover_text("Create a new archive from selected files or folders (Ctrl+N)")
+                    .clicked()
                 {
                     app.open_compress_dialog_for_selection(false);
                 }
@@ -532,20 +531,23 @@ pub fn render_action_ribbon(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palett
                 }
 
                 if theme::danger_button(ui, true, Some(icon::DELETE), "Delete", p)
-                    .on_hover_text("Delete selected entries")
+                    .on_hover_text("Delete selected items (Del)")
                     .clicked()
                 {
                     app.delete_selected_in_active_pane();
                 }
 
-                // Vertical ribbon separator
-                ui.add_space(2.0);
+                ui.add_space(3.0);
                 let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 20.0), Sense::hover());
-                ui.painter()
-                    .rect_filled(sep_rect, 0.0, p.border_surf);
-                ui.add_space(2.0);
+                ui.painter().rect_filled(sep_rect, 0.0, p.border_surf);
+                ui.add_space(3.0);
 
-                // Segmented [Single Pane | Dual Pane]
+                // Segmented [Single | Dual]
+                let (s_lbl, d_lbl) = if compact_ribbon {
+                    ("Single", "Dual")
+                } else {
+                    ("Single Pane", "Dual Pane")
+                };
                 egui::Frame::new()
                     .fill(p.extreme_bg)
                     .stroke(Stroke::new(1.0_f32, p.border_surf))
@@ -553,17 +555,13 @@ pub fn render_action_ribbon(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palett
                     .inner_margin(Margin::same(2))
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        if theme::segmented_option(ui, !app.prefs.dual_pane, "Single Pane", p)
-                            .clicked()
-                        {
+                        if theme::segmented_option(ui, !app.prefs.dual_pane, s_lbl, p).clicked() {
                             app.prefs.dual_pane = false;
                             app.secondary_focused = false;
                             app.prefs.save();
                             app.sync_inspector();
                         }
-                        if theme::segmented_option(ui, app.prefs.dual_pane, "Dual Pane", p)
-                            .clicked()
-                        {
+                        if theme::segmented_option(ui, app.prefs.dual_pane, d_lbl, p).clicked() {
                             app.prefs.dual_pane = true;
                             app.prefs.save();
                         }
@@ -571,7 +569,7 @@ pub fn render_action_ribbon(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palett
 
                 // Right side: Filter input + Inspector toggle
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.spacing_mut().item_spacing.x = 7.0;
 
                     if theme::action_button(
                         ui,
@@ -584,26 +582,30 @@ pub fn render_action_ribbon(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palett
                         },
                         "Inspector",
                     )
+                    .on_hover_text("Toggle Entry Inspector & Quick Preview")
                     .clicked()
                     {
                         app.prefs.show_inspector = !app.prefs.show_inspector;
                         app.prefs.save();
+                        if app.prefs.show_inspector {
+                            app.sync_inspector();
+                        }
                     }
 
+                    let search_w = (ui.available_width() - 8.0).clamp(130.0, 225.0);
                     ui.add_sized(
-                        [215.0, 30.0],
-                        egui::TextEdit::singleline(&mut app.filter)
-                            .hint_text("Filter files in view…"),
+                        [search_w, 30.0],
+                        egui::TextEdit::singleline(&mut app.filter).hint_text("Filter files…"),
                     );
                 });
             });
         });
 }
 
-/// Slim collapsible left sidebar (`196px` expanded / `50px` collapsed).
+/// Slim collapsible left sidebar (collapsed to `52px` by default; zero recent-file tracking).
 pub fn render_sidebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
     let collapsed = app.prefs.sidebar_collapsed;
-    let width = if collapsed { 50.0 } else { 196.0 };
+    let width = if collapsed { 52.0 } else { 192.0 };
 
     egui::SidePanel::left("left_sidebar")
         .exact_width(width)
@@ -611,11 +613,11 @@ pub fn render_sidebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
         .frame(
             egui::Frame::new()
                 .fill(p.panel_bg)
-                .inner_margin(Margin::symmetric(if collapsed { 5 } else { 8 }, 10)),
+                .inner_margin(Margin::symmetric(if collapsed { 6 } else { 8 }, 10)),
         )
         .show(ctx, |ui| {
             let panel_rect = ui.max_rect();
-            let margin_x = if collapsed { 5.0 } else { 8.0 };
+            let margin_x = if collapsed { 6.0 } else { 8.0 };
             ui.painter().line_segment(
                 [
                     Pos2::new(panel_rect.right() + margin_x, panel_rect.top() - 10.0),
@@ -624,11 +626,22 @@ pub fn render_sidebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                 Stroke::new(1.0_f32, p.border_surf),
             );
 
-            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.spacing_mut().item_spacing.y = 3.0;
 
-            // Header kicker + collapse toggle
-            ui.horizontal(|ui| {
-                if !collapsed {
+            // Collapse / Expand Toggle
+            if collapsed {
+                ui.vertical_centered(|ui| {
+                    let btn = egui::Button::new(RichText::new("»").size(14.0).color(p.text_weak))
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::NONE)
+                        .min_size(Vec2::new(36.0, 26.0));
+                    if ui.add(btn).on_hover_text("Expand sidebar").clicked() {
+                        app.prefs.sidebar_collapsed = false;
+                        app.prefs.save();
+                    }
+                });
+            } else {
+                ui.horizontal(|ui| {
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new("ACTIONS")
@@ -636,28 +649,18 @@ pub fn render_sidebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                             .strong()
                             .color(p.text_weak),
                     );
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let toggle_label = if collapsed { "»" } else { "«" };
-                    let btn = egui::Button::new(
-                        RichText::new(toggle_label).size(13.0).color(p.text_weak),
-                    )
-                    .fill(Color32::TRANSPARENT)
-                    .stroke(Stroke::NONE);
-                    if ui
-                        .add(btn)
-                        .on_hover_text(if collapsed {
-                            "Expand sidebar"
-                        } else {
-                            "Collapse sidebar"
-                        })
-                        .clicked()
-                    {
-                        app.prefs.sidebar_collapsed = !app.prefs.sidebar_collapsed;
-                        app.prefs.save();
-                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let btn =
+                            egui::Button::new(RichText::new("«").size(13.5).color(p.text_weak))
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::NONE);
+                        if ui.add(btn).on_hover_text("Collapse sidebar").clicked() {
+                            app.prefs.sidebar_collapsed = true;
+                            app.prefs.save();
+                        }
+                    });
                 });
-            });
+            }
 
             if theme::sidebar_nav_item(ui, false, collapsed, icon::ADD, ACCENT, "New Archive…", p)
                 .clicked()
@@ -677,16 +680,22 @@ pub fn render_sidebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
             .clicked()
                 && let Some(picked) = rfd::FileDialog::new()
                     .set_title("Open Archive")
-                    .add_filter("Archives", &["7z", "zip", "tar", "gz", "tgz", "zst", "tzst", "001"])
+                    .add_filter(
+                        "Archives",
+                        &["7z", "zip", "tar", "gz", "tgz", "zst", "tzst", "001"],
+                    )
                     .pick_file()
             {
                 let is_sec = app.prefs.dual_pane && app.secondary_focused;
                 app.try_enter_archive(picked, None, is_sec);
             }
 
-            ui.add_space(10.0);
+            ui.add_space(8.0);
+            let (div_top, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+            ui.painter().rect_filled(div_top, 0.0, p.border_surf);
+            ui.add_space(6.0);
 
-            // DRIVES & PLACES (7-Zip File Explorer navigation!)
             if !collapsed {
                 ui.horizontal(|ui| {
                     ui.add_space(6.0);
@@ -732,7 +741,10 @@ pub fn render_sidebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
             let drives_snapshot = app.drives.clone();
             for drive in &drives_snapshot {
                 let is_here = cur_local_dir.as_ref() == Some(drive);
-                let label = format!("Local Disk ({})", drive.display().to_string().trim_end_matches('\\'));
+                let label = format!(
+                    "Local Disk ({})",
+                    drive.display().to_string().trim_end_matches('\\')
+                );
                 if theme::sidebar_nav_item(
                     ui,
                     is_here,
@@ -749,53 +761,6 @@ pub fn render_sidebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                 }
             }
 
-            // RECENT ARCHIVES
-            if !app.prefs.recent_archives.is_empty() {
-                ui.add_space(10.0);
-                if !collapsed {
-                    ui.horizontal(|ui| {
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new("RECENT ARCHIVES")
-                                .size(10.5)
-                                .strong()
-                                .color(p.text_weak),
-                        );
-                    });
-                }
-
-                let cur_arch = match &app.active_pane().location {
-                    PaneLocation::Archive { archive_path, .. } => Some(archive_path.clone()),
-                    _ => None,
-                };
-
-                let recents = app.prefs.recent_archives.clone();
-                for rec in recents {
-                    let name = rec
-                        .path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| rec.path.display().to_string());
-                    let active = cur_arch.as_ref() == Some(&rec.path);
-                    let (g, col) = if rec.encrypted {
-                        (icon::LOCK, PURPLE)
-                    } else {
-                        (icon::ARCHIVE, ACCENT)
-                    };
-                    if theme::sidebar_nav_item(ui, active, collapsed, g, col, &name, p)
-                        .on_hover_text(rec.path.display().to_string())
-                        .clicked()
-                    {
-                        if rec.path.is_file() {
-                            let is_sec = app.prefs.dual_pane && app.secondary_focused;
-                            app.try_enter_archive(rec.path, None, is_sec);
-                        } else {
-                            app.show_toast("Archive was moved or deleted from disk");
-                        }
-                    }
-                }
-            }
-
             // Bottom pinned Settings button
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                 if theme::sidebar_nav_item(
@@ -809,6 +774,7 @@ pub fn render_sidebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                 )
                 .clicked()
                 {
+                    app.shell_registered = zipcat_sys::is_shell_extension_registered();
                     app.settings_open = true;
                 }
                 ui.add_space(4.0);
@@ -819,29 +785,46 @@ pub fn render_sidebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
         });
 }
 
-/// Clean 26px Bottom Status Bar matching `mockup/zipcat-mockup.html`.
+/// Quiet, clean 26px Bottom Status Bar.
 pub fn render_statusbar(ctx: &egui::Context, app: &ZipCatApp, p: &Palette) {
     let (items_label, sel_label) = match &app.active_pane().location {
         PaneLocation::Local { items, .. } => {
+            let total_bytes: u64 = items.iter().filter(|i| !i.is_dir).map(|i| i.size).sum();
             let sel = if !app.active_pane().checked.is_empty() {
-                format!("{} checked", app.active_pane().checked.len())
+                let chk_bytes: u64 = items
+                    .iter()
+                    .filter(|i| !i.is_dir && app.active_pane().checked.contains(&i.name))
+                    .map(|i| i.size)
+                    .sum();
+                format!(
+                    "{} selected ({})",
+                    app.active_pane().checked.len(),
+                    format_bytes(chk_bytes)
+                )
             } else if let Some(f) = &app.active_pane().focused {
                 format!("Selected: {f}")
             } else {
-                "0 selected".into()
+                String::new()
             };
-            (format!("{} items in folder", items.len()), sel)
+            (
+                format!("{} items · {}", items.len(), format_bytes(total_bytes)),
+                sel,
+            )
         }
         PaneLocation::Archive { tree, subpath, .. } => {
             let list = tree.list_dir(subpath);
+            let total_bytes: u64 = list.iter().map(|i| i.size).sum();
             let sel = if !app.active_pane().checked.is_empty() {
-                format!("{} checked", app.active_pane().checked.len())
+                format!("{} selected", app.active_pane().checked.len())
             } else if let Some(f) = &app.active_pane().focused {
                 format!("Selected: {f}")
             } else {
-                "0 selected".into()
+                String::new()
             };
-            (format!("{} items in archive folder", list.len()), sel)
+            (
+                format!("{} items · {}", list.len(), format_bytes(total_bytes)),
+                sel,
+            )
         }
     };
 
@@ -850,34 +833,34 @@ pub fn render_statusbar(ctx: &egui::Context, app: &ZipCatApp, p: &Palette) {
         .frame(
             egui::Frame::new()
                 .fill(p.titlebar_bg)
-                .inner_margin(Margin::symmetric(12, 0)),
+                .inner_margin(Margin::symmetric(14, 0)),
         )
         .show(ctx, |ui| {
             let rect = ui.max_rect();
             ui.painter().line_segment(
                 [
-                    Pos2::new(rect.left() - 12.0, rect.top()),
-                    Pos2::new(rect.right() + 12.0, rect.top()),
+                    Pos2::new(rect.left() - 14.0, rect.top()),
+                    Pos2::new(rect.right() + 14.0, rect.top()),
                 ],
                 Stroke::new(1.0_f32, p.border_surf),
             );
 
             ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
+                ui.spacing_mut().item_spacing.x = 16.0;
                 if let Some(banner) = &app.update_banner {
                     ui.label(RichText::new(banner).size(11.5).strong().color(ACCENT));
                 } else {
                     ui.label(RichText::new(items_label).size(11.5).color(p.text_weak));
-                    ui.label(RichText::new(sel_label).size(11.5).color(p.text_weak));
+                    if !sel_label.is_empty() {
+                        ui.label(RichText::new(sel_label).size(11.5).color(p.text_secondary));
+                    }
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
-                        RichText::new(
-                            "Double-click folders or archives to browse · Right-click rows for actions",
-                        )
-                        .size(11.5)
-                        .color(p.text_weak),
+                        RichText::new(format!("{} threads ready", app.prefs.default_threads))
+                            .size(11.5)
+                            .color(p.text_weak),
                     );
                 });
             });
