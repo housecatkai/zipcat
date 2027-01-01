@@ -61,6 +61,20 @@ pub fn write_internet_zone_identifier(_target: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Returns the Win32 `GetLogicalDrives()` 26-bit drive letter bitmask instantaneously
+/// from kernel memory without probing sleeping floppy (`A:\`) or disconnected SMB network drives.
+#[cfg(windows)]
+pub fn logical_drive_bits() -> u32 {
+    use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
+    // SAFETY: `GetLogicalDrives` takes no arguments and reads the process drive bitmask.
+    unsafe { GetLogicalDrives() }
+}
+
+#[cfg(not(windows))]
+pub fn logical_drive_bits() -> u32 {
+    0
+}
+
 /// Windows OpenSSH Agent named pipe path (`\\.\pipe\openssh-ssh-agent`).
 pub const OPENSSH_AGENT_PIPE: &str = r"\\.\pipe\openssh-ssh-agent";
 

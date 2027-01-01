@@ -2,6 +2,12 @@
 
 All notable changes to **ZipCat** will be documented in this file.
 
+## [1.1.1]
+
+### Fixed
+- **Launch Hang on Frame 0**: Fixed a re-entrant `egui::Context` `RwLock` deadlock in `ZipCatApp::update` where `ctx.wants_keyboard_input()` was called inside `ctx.input_mut(...)` while evaluating address-bar keyboard shortcuts.
+- **Instant Drive Discovery**: Replaced `A:\`–`Z:\` filesystem `exists()` probes at startup with Win32 `GetLogicalDrives()` kernel bitmask reads so launch never stalls on floppy controllers or sleeping/disconnected network drives.
+
 ## [1.1.0]
 
 ### Added

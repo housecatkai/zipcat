@@ -36,16 +36,21 @@ pub enum PinnedKind {
     Home,
 }
 
-/// Discover mounted drive roots (`C:\`, `D:\`, etc. on Windows; `/` on Unix).
+/// Discover mounted drive roots (`C:\`, `D:\`, etc. on Windows; `/` on Unix)
+/// instantaneously via the kernel logical-drive bitmask without blocking I/O probes.
 pub fn list_drives() -> Vec<PathBuf> {
     #[cfg(windows)]
     {
+        let mask = zipcat_sys::logical_drive_bits();
         let mut drives = Vec::new();
-        for letter in b'A'..=b'Z' {
-            let root = PathBuf::from(format!("{}:\\", letter as char));
-            if root.exists() {
-                drives.push(root);
+        for bit in 0..26u32 {
+            if (mask & (1u32 << bit)) != 0 {
+                let letter = (b'A' + bit as u8) as char;
+                drives.push(PathBuf::from(format!("{letter}:\\")));
             }
+        }
+        if drives.is_empty() {
+            drives.push(PathBuf::from("C:\\"));
         }
         drives
     }

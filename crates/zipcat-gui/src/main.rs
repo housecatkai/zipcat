@@ -67,14 +67,17 @@ impl eframe::App for ZipCatApp {
             || self.vault_modal.open
             || self.remote_mkdir_modal.is_some();
 
+        // Query `wants_keyboard_input()` OUTSIDE `ctx.input_mut(...)` — calling `ctx.*`
+        // inside `ctx.input_mut` re-enters `egui::Context`'s internal RwLock and deadlocks!
+        let wants_kb = ctx.wants_keyboard_input();
+
         if !modal_open {
             // Windows File Explorer address bar shortcuts (`Ctrl+L`, `Alt+D`, `F4`)
             let mut focus_addr = false;
             ctx.input_mut(|i| {
                 if i.consume_key(egui::Modifiers::COMMAND, egui::Key::L)
                     || i.consume_key(egui::Modifiers::ALT, egui::Key::D)
-                    || (!ctx.wants_keyboard_input()
-                        && i.consume_key(egui::Modifiers::NONE, egui::Key::F4))
+                    || (!wants_kb && i.consume_key(egui::Modifiers::NONE, egui::Key::F4))
                 {
                     focus_addr = true;
                 }
@@ -84,7 +87,7 @@ impl eframe::App for ZipCatApp {
             }
         }
 
-        if !modal_open && !ctx.wants_keyboard_input() {
+        if !modal_open && !wants_kb {
             let mut nav_up = false;
             let mut refresh = false;
             let mut dual_move = false;
