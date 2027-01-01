@@ -1,8 +1,6 @@
 <!--
   ZipCat MSI package (WiX Toolset 5).
-  Build after `cargo build --release --workspace`:
-    dotnet tool restore
-    dotnet wix build installer/ZipCat.wxs -arch x64 -d Version=0.1.0 -d BinDir=target/release -o dist/ZipCat-0.1.0-x64.msi
+  Build after a release build of the workspace via scripts/build-release.ps1.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="ZipCat (Beta)"
@@ -35,10 +33,16 @@
                        System="yes" />
         </Component>
 
-        <Component Id="Docs">
+        <Component Id="ReadmeDoc">
           <File Id="ReadmeFile" Source="README.md" KeyPath="yes" />
-          <File Id="LicenseFile" Source="LICENSE" />
-          <File Id="ChangelogFile" Source="CHANGELOG.md" />
+        </Component>
+
+        <Component Id="LicenseDoc">
+          <File Id="LicenseFile" Source="LICENSE" KeyPath="yes" />
+        </Component>
+
+        <Component Id="ChangelogDoc">
+          <File Id="ChangelogFile" Source="CHANGELOG.md" KeyPath="yes" />
         </Component>
       </Directory>
     </StandardDirectory>
@@ -65,7 +69,9 @@
     <Feature Id="MainFeature" Title="ZipCat" Level="1">
       <ComponentRef Id="GuiExe" />
       <ComponentRef Id="CliExe" />
-      <ComponentRef Id="Docs" />
+      <ComponentRef Id="ReadmeDoc" />
+      <ComponentRef Id="LicenseDoc" />
+      <ComponentRef Id="ChangelogDoc" />
       <ComponentRef Id="StartMenuShortcut" />
     </Feature>
   </Package>
