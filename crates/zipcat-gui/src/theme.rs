@@ -448,7 +448,7 @@ pub fn danger_button(
 /// Segmented control option with a raised chip and 2.5px Housecat Orange bottom indicator.
 pub fn segmented_option(ui: &mut Ui, selected: bool, label: &str, p: &Palette) -> Response {
     let font = FontId::proportional(12.0);
-    let galley = ui.fonts(|f| {
+    let galley = ui.fonts_mut(|f| {
         f.layout_no_wrap(
             label.to_owned(),
             font.clone(),
@@ -572,7 +572,7 @@ pub fn sidebar_nav_item(
         break_anywhere: true,
         overflow_character: Some('…'),
     };
-    let galley = ui.fonts(|f| f.layout_job(job));
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
     ui.painter().galley(
         Pos2::new(text_left, rect.center().y - galley.size().y * 0.5),
         galley,

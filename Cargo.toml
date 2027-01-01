@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.1.1"
+version = "1.1.2"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -30,11 +30,12 @@ blake3 = "1.8"
 bytes = "1.10"
 clap = { version = "4.5", features = ["derive"] }
 crc32fast = "1.5"
-eframe = { version = "0.31", default-features = false }
-egui_extras = "0.31"
+eframe = { version = "0.37.0", default-features = false }
+egui_extras = "0.37.0"
 flate2 = "1.1"
 hmac = "0.12"
 rand = "0.8"
+raw-window-handle = "0.6"
 rayon = "1.10"
 rfd = "0.15"
 russh = { version = "0.67", default-features = false, features = [

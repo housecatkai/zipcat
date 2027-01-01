@@ -1209,6 +1209,8 @@ pub struct SiteManagerModalState {
     pub inline_key_input: String,
     pub auth_choice: usize,
     pub show_secret: bool,
+    pub ssh_agent_available: bool,
+    pub focus_host_on_open: bool,
     pub error: Option<String>,
 }
 
@@ -1244,8 +1246,8 @@ impl SiteManagerModalState {
     }
 
     pub fn build_profile(&self) -> Result<SiteProfile, String> {
-        let host = self.draft.host.trim();
-        if host.is_empty() {
+        let raw_host = self.draft.host.trim();
+        if raw_host.is_empty() {
             return Err("Enter a server hostname or IP address.".into());
         }
         let auth = match self.auth_choice {
@@ -1270,7 +1272,26 @@ impl SiteManagerModalState {
         };
 
         let mut profile = self.draft.clone();
-        profile.host = host.to_owned();
+        // Seamlessly accept full remote URIs (`sftp://user@host:2222/dir`, `ftps://...`, `ftp://...`)
+        // pasted directly into the Host field.
+        if let Some(uri) = parse_remote_uri(raw_host) {
+            profile.protocol = uri.protocol;
+            profile.host = uri.host;
+            profile.port = uri.port;
+            if profile.username.trim().is_empty()
+                && let Some(u) = uri.username
+            {
+                profile.username = u;
+            }
+            if (profile.default_remote_dir.trim().is_empty()
+                || profile.default_remote_dir.trim() == "/")
+                && uri.path != "/"
+            {
+                profile.default_remote_dir = uri.path;
+            }
+        } else {
+            profile.host = raw_host.to_owned();
+        }
         profile.username = profile.username.trim().to_owned();
         profile.auth = auth;
         profile.secret = SecretText::new(self.password_input.clone());
@@ -1344,6 +1365,7 @@ pub struct Toast {
 
 pub struct ZipCatApp {
     pub prefs: UserPreferences,
+    pub hwnd_subclassed: bool,
     pub shell_registered: bool,
     pub is_default_handler: bool,
     pub tabs: Vec<ExplorerPane>,
@@ -1396,6 +1418,7 @@ impl ZipCatApp {
 
         let mut app = Self {
             prefs,
+            hwnd_subclassed: false,
             shell_registered: zipcat_sys::is_shell_extension_registered(),
             is_default_handler: zipcat_sys::is_default_archive_handler(),
             tabs: vec![ExplorerPane::new_at_dir(start_dir)],
@@ -1442,7 +1465,9 @@ impl ZipCatApp {
     }
 
     pub fn open_site_manager(&mut self) {
-        if self.vault.is_locked() {
+        self.site_modal.ssh_agent_available = zipcat_sys::is_openssh_agent_available();
+        let locked = self.vault.is_locked();
+        if locked {
             self.vault_modal = VaultPassphraseModalState {
                 open: true,
                 mode: VaultModalMode::Unlock,
@@ -1456,7 +1481,12 @@ impl ZipCatApp {
         {
             self.site_modal.load_site(&first);
         }
+        self.site_modal.focus_host_on_open = !locked;
         self.site_modal.open = true;
+    }
+
+    pub fn active_tab_index(&self) -> usize {
+        self.active_tab.min(self.tabs.len().saturating_sub(1))
     }
 
     pub fn connect_site(
@@ -1689,6 +1719,8 @@ impl ZipCatApp {
             };
             self.site_modal.load_site(&draft);
             self.site_modal.selected_site_id = None;
+            self.site_modal.ssh_agent_available = zipcat_sys::is_openssh_agent_available();
+            self.site_modal.focus_host_on_open = true;
             self.site_modal.open = true;
             return;
         }
@@ -2427,7 +2459,7 @@ impl ZipCatApp {
         if self.prefs.dual_pane && self.secondary_focused {
             &self.secondary_pane
         } else {
-            &self.tabs[self.active_tab]
+            &self.tabs[self.active_tab_index()]
         }
     }
 
@@ -2435,7 +2467,8 @@ impl ZipCatApp {
         if self.prefs.dual_pane && self.secondary_focused {
             &mut self.secondary_pane
         } else {
-            &mut self.tabs[self.active_tab]
+            let idx = self.active_tab_index();
+            &mut self.tabs[idx]
         }
     }
 
@@ -2448,8 +2481,9 @@ impl ZipCatApp {
             self.inspector
                 .update_from_pane(&self.secondary_pane, &self.net);
         } else {
+            let idx = self.active_tab_index();
             self.inspector
-                .update_from_pane(&self.tabs[self.active_tab], &self.net);
+                .update_from_pane(&self.tabs[idx], &self.net);
         }
     }
 

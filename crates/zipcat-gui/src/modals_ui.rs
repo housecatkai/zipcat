@@ -16,22 +16,25 @@ use crate::state::{UnlockFollowUp, ZipCatApp};
 use crate::theme::{self, ACCENT, GREEN, Palette, WARN, icon};
 
 pub fn render_modals_and_toast(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
-    if app.compress_modal.open {
-        render_compress_modal(ctx, app, p);
-    }
-    if app.extract_modal.open {
-        render_extract_modal(ctx, app, p);
-    }
-    if app.encrypt_modal.open {
-        render_encrypt_modal(ctx, app, p);
+    // Render AT MOST ONE `egui::Modal` per frame in strict priority order so two modal
+    // backdrops never stack and fight over `egui` keyboard focus layer ownership.
+    if crate::net_modals_ui::render_top_priority_network_modal(ctx, app, p) {
+        render_toast(ctx, app, p);
+        return;
     }
     if app.unlock_modal.is_some() {
         render_unlock_modal(ctx, app, p);
-    }
-    if app.settings_open {
+    } else if app.site_modal.open {
+        crate::net_modals_ui::render_site_manager_modal(ctx, app, p);
+    } else if app.compress_modal.open {
+        render_compress_modal(ctx, app, p);
+    } else if app.extract_modal.open {
+        render_extract_modal(ctx, app, p);
+    } else if app.encrypt_modal.open {
+        render_encrypt_modal(ctx, app, p);
+    } else if app.settings_open {
         render_settings_modal(ctx, app, p);
     }
-    crate::net_modals_ui::render_network_modals(ctx, app, p);
     render_toast(ctx, app, p);
 }
 
@@ -73,7 +76,7 @@ fn render_compress_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
     let mut start_compress = false;
     let max_threads = num_threads().max(1);
 
-    let modal = egui::Modal::new(Id::new("compress_modal"))
+    let modal = egui::Modal::new(Id::unique("compress_modal"))
         .frame(modal_frame(p))
         .show(ctx, |ui| {
             ui.set_width(485.0);
@@ -129,7 +132,8 @@ fn render_compress_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
                     ui.horizontal(|ui| {
                         ui.add_sized(
                             [275.0, 28.0],
-                            egui::TextEdit::singleline(&mut app.compress_modal.archive_name),
+                            egui::TextEdit::singleline(&mut app.compress_modal.archive_name)
+                                .id(Id::unique("compress_archive_name_input")),
                         );
                         if ui.button("Folder…").clicked()
                             && let Some(dir) = rfd::FileDialog::new()
@@ -248,6 +252,7 @@ fn render_compress_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
                             let pw_edit = ui.add_sized(
                                 [ui.available_width() - 62.0, 28.0],
                                 egui::TextEdit::singleline(&mut app.compress_modal.password)
+                                    .id(Id::unique("compress_pw_input"))
                                     .password(!app.compress_modal.show_password)
                                     .hint_text(
                                         "Passphrase (optional — leave blank for unencrypted)…",
@@ -319,7 +324,7 @@ fn update_archive_extension(name: &mut String, fmt: ArchiveFormat) {
 fn render_extract_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
     let mut start_extract = false;
 
-    let modal = egui::Modal::new(Id::new("extract_modal"))
+    let modal = egui::Modal::new(Id::unique("extract_modal"))
         .frame(modal_frame(p))
         .show(ctx, |ui| {
             ui.set_width(485.0);
@@ -338,7 +343,8 @@ fn render_extract_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                     ui.horizontal(|ui| {
                         ui.add_sized(
                             [280.0, 28.0],
-                            egui::TextEdit::singleline(&mut app.extract_modal.dest_dir),
+                            egui::TextEdit::singleline(&mut app.extract_modal.dest_dir)
+                                .id(Id::unique("extract_dest_dir_input")),
                         );
                         if ui.button("Browse…").clicked()
                             && let Some(dir) = rfd::FileDialog::new().pick_folder()
@@ -367,6 +373,7 @@ fn render_extract_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                     ui.add_sized(
                         [355.0, 28.0],
                         egui::TextEdit::singleline(&mut app.extract_modal.password)
+                            .id(Id::unique("extract_pw_input"))
                             .password(true)
                             .hint_text("Required only if archive is encrypted"),
                     );
@@ -427,7 +434,7 @@ fn render_extract_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
 fn render_encrypt_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
     let mut apply_clicked = false;
 
-    let modal = egui::Modal::new(Id::new("encrypt_modal"))
+    let modal = egui::Modal::new(Id::unique("encrypt_modal"))
         .frame(modal_frame(p))
         .show(ctx, |ui| {
             ui.set_width(465.0);
@@ -484,6 +491,7 @@ fn render_encrypt_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                     ui.add_sized(
                         [315.0, 28.0],
                         egui::TextEdit::singleline(&mut app.encrypt_modal.new_password)
+                            .id(Id::unique("encrypt_new_pw_input"))
                             .password(true)
                             .hint_text("Enter strong passphrase…"),
                     );
@@ -493,6 +501,7 @@ fn render_encrypt_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                     ui.add_sized(
                         [315.0, 28.0],
                         egui::TextEdit::singleline(&mut app.encrypt_modal.confirm_password)
+                            .id(Id::unique("encrypt_confirm_pw_input"))
                             .password(true)
                             .hint_text("Re-enter passphrase…"),
                     );
@@ -542,7 +551,7 @@ fn render_unlock_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
     let mut submit = false;
     let mut cancel = false;
 
-    let modal = egui::Modal::new(Id::new("unlock_modal"))
+    let modal = egui::Modal::new(Id::unique("unlock_modal"))
         .frame(modal_frame(p))
         .show(ctx, |ui| {
             let Some(state) = &mut app.unlock_modal else {
@@ -571,6 +580,7 @@ fn render_unlock_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
             let edit = ui.add_sized(
                 [ui.available_width(), 30.0],
                 egui::TextEdit::singleline(&mut state.password)
+                    .id(Id::unique("unlock_archive_pw_input"))
                     .password(true)
                     .hint_text("Passphrase…"),
             );
@@ -642,7 +652,7 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
     let max_threads = num_threads().max(1);
     let mut check_updates = false;
 
-    let modal = egui::Modal::new(Id::new("settings_modal"))
+    let modal = egui::Modal::new(Id::unique("settings_modal"))
         .frame(modal_frame(p))
         .show(ctx, |ui| {
             ui.set_width(470.0);
@@ -696,7 +706,7 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
             // Row 2: Default Archive Handler (One-Click Association + Zipped Folder Icon)
             let mut apply_defaults = false;
             ui.horizontal(|ui| {
-                let arch_ico_id = Id::new("zipcat-archive-filetype-tex");
+                let arch_ico_id = Id::unique("zipcat-archive-filetype-tex");
                 let arch_tex = ui
                     .data(|d| d.get_temp::<egui::TextureHandle>(arch_ico_id))
                     .unwrap_or_else(|| {
@@ -977,8 +987,8 @@ fn render_toast(ctx: &egui::Context, app: &ZipCatApp, p: &Palette) {
     let Some(toast) = &app.toast else {
         return;
     };
-    let screen = ctx.screen_rect();
-    egui::Area::new(Id::new("zipcat_toast_overlay"))
+    let screen = ctx.content_rect();
+    egui::Area::new(Id::unique("zipcat_toast_overlay"))
         .order(Order::Tooltip)
         .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -36.0))
         .constrain_to(screen)

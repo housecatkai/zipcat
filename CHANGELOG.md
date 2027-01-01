@@ -2,6 +2,18 @@
 
 All notable changes to **ZipCat** will be documented in this file.
 
+## [1.1.2]
+
+### Fixed
+- **Main Window Silent UIA / TLS Crash**:
+  - Upgraded UI engine from `eframe 0.31` to `eframe 0.37` (`egui 0.37` + `egui_extras 0.37`, matching Housecat TaskCat) without `accesskit_windows 0.24`, eliminating `WndProc` `.unwrap()` panics on `WM_GETOBJECT` when Windows 11 `TextInputHost.exe` / UI Automation inspects modal text fields.
+  - Explicitly installed the `ring` `rustls::crypto::CryptoProvider` in `NetManager::new()` so FTPS TLS handshakes never panic when `ureq` also enables `aws-lc-rs`, clamped tab bounds across all pane mutations, and added panic-containment guards around background remote tasks.
+- **Borderless Window Click-to-Refocus**:
+  - Enabled `egui-winit 0.37` Windows undecorated DWM shadow & non-client activation syncing (`with_undecorated_shadow`, `WM_NCACTIVATE`), migrated UI geometry persistence to `%LOCALAPPDATA%\ZipCat\ui-state.ron` with `restore_window_bounds` validation, and added a Win32 `HWND` subclass (`WM_MOUSEACTIVATE` + `SetForegroundWindow` + `SetFocus`) so clicking anywhere in the window refocuses immediately.
+- **Windows Chime on Every Character in Remote Connections Modal**:
+  - Handled Win32 `WM_MENUCHAR` (`MNC_CLOSE`) in ZipCat's `HWND` subclass and upgraded to `egui-winit 0.37` modifier/IME focus-change resets so `DefWindowProcW` never plays `MessageBeep` on typed characters after `Alt+Tab` or focus transitions.
+  - Enforced strict single-modal-per-frame priority rendering (preventing stacked `egui::Modal` focus fights), assigned explicit unique IDs and auto-focus to all Remote Connection inputs, and removed per-frame Win32 `WaitNamedPipeW` OpenSSH agent polling while typing.
+
 ## [1.1.1]
 
 ### Fixed

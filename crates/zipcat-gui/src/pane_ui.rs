@@ -73,14 +73,15 @@ struct DualTransferContext {
     same_server_instant: bool,
 }
 
-pub fn render_workspace(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
+pub fn render_workspace(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
+    let ctx = ui.ctx().clone();
     egui::CentralPanel::default()
         .frame(
             egui::Frame::new()
                 .fill(p.panel_bg)
                 .inner_margin(Margin::symmetric(14, 12)),
         )
-        .show(ctx, |ui| {
+        .show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
 
             // 0. One-Click Default Archive Handler Prompt Banner
@@ -108,14 +109,15 @@ pub fn render_workspace(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                 let right_w = (total_w - gap - left_w).max(260.0);
 
                 let same_server = app.both_panes_on_same_server();
+                let active_idx = app.active_tab_index();
                 let left_ctx = compute_dual_context(
                     &app.secondary_pane.location,
-                    &app.tabs[app.active_tab].location,
+                    &app.tabs[active_idx].location,
                     true,
                     same_server,
                 );
                 let right_ctx = compute_dual_context(
-                    &app.tabs[app.active_tab].location,
+                    &app.tabs[active_idx].location,
                     &app.secondary_pane.location,
                     false,
                     same_server,
@@ -151,7 +153,7 @@ pub fn render_workspace(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                         Vec2::new(right_w, avail_h),
                         Layout::top_down(Align::Min),
                         |ui| {
-                            let active_idx = app.active_tab;
+                            let active_idx = app.active_tab_index();
                             render_single_pane(
                                 ui,
                                 "primary_pane",
@@ -170,14 +172,14 @@ pub fn render_workspace(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                 });
 
                 for act in left_actions {
-                    apply_pane_action(app, true, act, ctx);
+                    apply_pane_action(app, true, act, &ctx);
                 }
                 for act in right_actions {
-                    apply_pane_action(app, false, act, ctx);
+                    apply_pane_action(app, false, act, &ctx);
                 }
             } else {
                 let mut actions = Vec::new();
-                let active_idx = app.active_tab;
+                let active_idx = app.active_tab_index();
                 ui.allocate_ui_with_layout(
                     Vec2::new(ui.available_width(), avail_h),
                     Layout::top_down(Align::Min),
@@ -198,7 +200,7 @@ pub fn render_workspace(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                     },
                 );
                 for act in actions {
-                    apply_pane_action(app, false, act, ctx);
+                    apply_pane_action(app, false, act, &ctx);
                 }
             }
         });
@@ -342,7 +344,7 @@ fn render_default_handler_prompt(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) 
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
 
-                let arch_ico_id = Id::new("zipcat-archive-filetype-tex");
+                let arch_ico_id = Id::unique("zipcat-archive-filetype-tex");
                 let arch_tex = ui
                     .data(|d| d.get_temp::<TextureHandle>(arch_ico_id))
                     .unwrap_or_else(|| {
@@ -753,11 +755,11 @@ fn render_explorer_address_bar(
                             draw_address_leading_icon(ui, pane, p);
 
                             if pane.editing_address {
-                                let edit_id = Id::new((pane_id, "explorer_addr_input"));
+                                let edit_id = Id::unique((pane_id, "explorer_addr_input"));
                                 let text_w = (ui.available_width() - 4.0).max(60.0);
                                 let out = egui::TextEdit::singleline(&mut pane.address_input)
                                     .id(edit_id)
-                                    .frame(false)
+                                    .frame(egui::Frame::NONE)
                                     .desired_width(text_w)
                                     .font(FontId::proportional(12.4))
                                     .hint_text(
@@ -1314,7 +1316,7 @@ fn header_cell(
     } else {
         Sense::hover()
     };
-    let resp = ui.interact(rect, ui.id().with(("hdr", label)), sense);
+    let resp = ui.interact(rect, ui.scope_id().with(("hdr", label)), sense);
 
     let text = match sortable {
         Some((true, true)) => format!("{label} ▴"),
@@ -1689,25 +1691,25 @@ fn render_local_context_menu(
     if item.archive_format.is_some() {
         if ui.button("Open Archive in ZipCat").clicked() {
             actions.push(PaneAction::EnterArchive(item.path.clone()));
-            ui.close_menu();
+            ui.close();
         }
         if ui.button("Extract Archive…").clicked() {
             actions.push(PaneAction::OpenExtract);
-            ui.close_menu();
+            ui.close();
         }
         if ui.button("Encrypt Archive (AES-256)…").clicked() {
             actions.push(PaneAction::OpenEncrypt);
-            ui.close_menu();
+            ui.close();
         }
         if ui.button("Test Integrity").clicked() {
             actions.push(PaneAction::TestArchive);
-            ui.close_menu();
+            ui.close();
         }
         ui.separator();
     } else if item.is_dir {
         if ui.button("Open Folder").clicked() {
             actions.push(PaneAction::EnterLocalDir(item.path.clone()));
-            ui.close_menu();
+            ui.close();
         }
         ui.separator();
     }
@@ -1718,38 +1720,38 @@ fn render_local_context_menu(
             .clicked()
         {
             actions.push(PaneAction::DualTransferCopy);
-            ui.close_menu();
+            ui.close();
         }
         if let Some(mv) = &dc.move_label
             && ui.button(mv).clicked()
         {
             actions.push(PaneAction::DualTransferMove);
-            ui.close_menu();
+            ui.close();
         }
         ui.separator();
     }
 
     if ui.button("Add to Archive…").clicked() {
         actions.push(PaneAction::OpenCompress(false));
-        ui.close_menu();
+        ui.close();
     }
     if ui.button("Compress & Encrypt (AES-256)…").clicked() {
         actions.push(PaneAction::OpenCompress(true));
-        ui.close_menu();
+        ui.close();
     }
     ui.separator();
     if ui.button("Reveal in Windows Explorer").clicked() {
         actions.push(PaneAction::RevealOnDisk(item.path.clone()));
-        ui.close_menu();
+        ui.close();
     }
     if ui.button("Copy Full Path").clicked() {
         actions.push(PaneAction::CopyText(item.path.display().to_string()));
-        ui.close_menu();
+        ui.close();
     }
     ui.separator();
     if ui.button(RichText::new("Delete").color(theme::BAD)).clicked() {
         actions.push(PaneAction::DeleteSelected);
-        ui.close_menu();
+        ui.close();
     }
 }
 
@@ -2022,7 +2024,7 @@ fn render_remote_table(
                                         session_id: cur_sid,
                                         remote_dir: item.full_path.clone(),
                                     });
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 if is_zip
                                     && is_ssh
@@ -2035,7 +2037,7 @@ fn render_remote_table(
                                         remote_zip_path: item.full_path.clone(),
                                         remote_zip_size: item.size,
                                     });
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 if let Some(dc) = dual_ctx {
                                     if dc.same_server_instant {
@@ -2048,7 +2050,7 @@ fn render_remote_table(
                                             .clicked()
                                         {
                                             actions.push(PaneAction::DualTransferCopy);
-                                            ui.close_menu();
+                                            ui.close();
                                         }
                                         if ui
                                             .button(
@@ -2059,30 +2061,30 @@ fn render_remote_table(
                                             .clicked()
                                         {
                                             actions.push(PaneAction::DualTransferMove);
-                                            ui.close_menu();
+                                            ui.close();
                                         }
                                     } else if ui
                                         .button(RichText::new(&dc.copy_label).strong().color(ACCENT))
                                         .clicked()
                                     {
                                         actions.push(PaneAction::DualTransferCopy);
-                                        ui.close_menu();
+                                        ui.close();
                                     }
                                     ui.separator();
                                 }
                                 if ui.button("Open Same Server in Both Panes").clicked() {
                                     actions.push(PaneAction::CloneRemoteToOtherPane);
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 if ui.button("Download & Compress to Local Archive…").clicked() {
                                     actions.push(PaneAction::OpenCompress(false));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 if ui.button("Copy Remote URI").clicked() {
                                     actions.push(PaneAction::CopyText(
                                         site_for_uri.format_uri(&item.full_path),
                                     ));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 ui.separator();
                                 if ui
@@ -2090,7 +2092,7 @@ fn render_remote_table(
                                     .clicked()
                                 {
                                     actions.push(PaneAction::DeleteSelected);
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                             });
                         });
@@ -2419,7 +2421,7 @@ fn render_archive_table(
                                         actions.push(PaneAction::SetArchiveSubpath(
                                             item.full_path.clone(),
                                         ));
-                                        ui.close_menu();
+                                        ui.close();
                                     }
                                     if let Some(dc) = dual_ctx
                                         && ui
@@ -2431,21 +2433,21 @@ fn render_archive_table(
                                             .clicked()
                                     {
                                         actions.push(PaneAction::DualTransferCopy);
-                                        ui.close_menu();
+                                        ui.close();
                                     }
                                     if !is_remote_zip {
                                         if ui.button("Extract Selected…").clicked() {
                                             actions.push(PaneAction::OpenExtract);
-                                            ui.close_menu();
+                                            ui.close();
                                         }
                                         ui.separator();
                                         if ui.button("Encryption & Password…").clicked() {
                                             actions.push(PaneAction::OpenEncrypt);
-                                            ui.close_menu();
+                                            ui.close();
                                         }
                                         if ui.button("Test Integrity").clicked() {
                                             actions.push(PaneAction::TestArchive);
-                                            ui.close_menu();
+                                            ui.close();
                                         }
                                     }
                                     if ui.button("Copy Virtual Path").clicked() {
@@ -2453,7 +2455,7 @@ fn render_archive_table(
                                             "/{}",
                                             item.full_path
                                         )));
-                                        ui.close_menu();
+                                        ui.close();
                                     }
                                     if !is_remote_zip {
                                         ui.separator();
@@ -2465,7 +2467,7 @@ fn render_archive_table(
                                             .clicked()
                                         {
                                             actions.push(PaneAction::DeleteSelected);
-                                            ui.close_menu();
+                                            ui.close();
                                         }
                                     }
                                 });
@@ -2616,7 +2618,7 @@ fn draw_row_name(
     p: &Palette,
 ) -> egui::Response {
     let full = ui.max_rect();
-    let resp = ui.interact(full, ui.id().with(("row_name", name)), Sense::click());
+    let resp = ui.interact(full, ui.scope_id().with(("row_name", name)), Sense::click());
 
     if show_grid {
         ui.painter().line_segment(
@@ -2664,7 +2666,7 @@ fn draw_row_name(
         break_anywhere: true,
         overflow_character: Some('…'),
     };
-    let galley = ui.fonts(|f| f.layout_job(job));
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
     ui.painter().galley(
         Pos2::new(x, full.center().y - galley.size().y * 0.5),
         galley,
@@ -2741,10 +2743,11 @@ fn apply_pane_action(
         }
         PaneAction::EnterLocalDir(dir) => {
             app.secondary_focused = is_secondary;
+            let tab_idx = app.active_tab_index();
             let pane = if is_secondary {
                 &mut app.secondary_pane
             } else {
-                &mut app.tabs[app.active_tab]
+                &mut app.tabs[tab_idx]
             };
             pane.navigate_local(dir, true);
             app.sync_inspector();
@@ -2755,10 +2758,11 @@ fn apply_pane_action(
         }
         PaneAction::SetArchiveSubpath(sub) => {
             app.secondary_focused = is_secondary;
+            let tab_idx = app.active_tab_index();
             let pane = if is_secondary {
                 &mut app.secondary_pane
             } else {
-                &mut app.tabs[app.active_tab]
+                &mut app.tabs[tab_idx]
             };
             pane.set_archive_subpath(sub, true);
             app.sync_inspector();
@@ -2806,11 +2810,12 @@ fn apply_pane_action(
         }
         PaneAction::GoBack => {
             app.secondary_focused = is_secondary;
+            let tab_idx = app.active_tab_index();
             let hist = {
                 let pane = if is_secondary {
                     &mut app.secondary_pane
                 } else {
-                    &mut app.tabs[app.active_tab]
+                    &mut app.tabs[tab_idx]
                 };
                 if let Some(prev) = pane.back_stack.pop() {
                     let cur = pane.current_history_entry();
@@ -2826,11 +2831,12 @@ fn apply_pane_action(
         }
         PaneAction::GoForward => {
             app.secondary_focused = is_secondary;
+            let tab_idx = app.active_tab_index();
             let hist = {
                 let pane = if is_secondary {
                     &mut app.secondary_pane
                 } else {
-                    &mut app.tabs[app.active_tab]
+                    &mut app.tabs[tab_idx]
                 };
                 if let Some(next) = pane.forward_stack.pop() {
                     let cur = pane.current_history_entry();
@@ -2885,12 +2891,13 @@ fn apply_pane_action(
 }
 
 fn restore_history_entry(app: &mut ZipCatApp, is_secondary: bool, entry: HistoryEntry) {
+    let tab_idx = app.active_tab_index();
     match entry {
         HistoryEntry::Local(dir) => {
             let pane = if is_secondary {
                 &mut app.secondary_pane
             } else {
-                &mut app.tabs[app.active_tab]
+                &mut app.tabs[tab_idx]
             };
             pane.navigate_local(dir, false);
             app.sync_inspector();
@@ -2906,7 +2913,7 @@ fn restore_history_entry(app: &mut ZipCatApp, is_secondary: bool, entry: History
                 let pane = if is_secondary {
                     &mut app.secondary_pane
                 } else {
-                    &mut app.tabs[app.active_tab]
+                    &mut app.tabs[tab_idx]
                 };
                 pane.open_archive_loaded(archive_path, summary, subpath, passphrase, false);
                 app.sync_inspector();

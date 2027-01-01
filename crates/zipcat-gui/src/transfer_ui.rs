@@ -20,7 +20,7 @@ use zipcat_net::{
 use crate::state::{TransferFilterTab, ZipCatApp};
 use crate::theme::{self, ACCENT, ACCENT_BTN, BAD, BLUE, GREEN, Palette, WARN, icon};
 
-pub fn render_transfer_drawer(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
+pub fn render_transfer_drawer(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
     let snap = app.net.transfers.snapshot();
     let has_items = !snap.items.is_empty();
     let has_active = snap.active_count > 0 || snap.queued_count > 0;
@@ -35,14 +35,15 @@ pub fn render_transfer_drawer(ctx: &egui::Context, app: &mut ZipCatApp, p: &Pale
 
     // Collapsed compact status bar (30px)
     if !app.prefs.transfer_drawer_expanded {
-        egui::TopBottomPanel::bottom("transfer_collapsed_strip")
-            .exact_height(30.0)
+        egui::Panel::bottom("transfer_collapsed_strip")
+            .exact_size(30.0)
+            .show_separator_line(false)
             .frame(
                 egui::Frame::new()
                     .fill(p.window_bg)
                     .inner_margin(Margin::symmetric(14, 4)),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 let r = ui.max_rect();
                 ui.painter().line_segment(
                     [
@@ -56,16 +57,17 @@ pub fn render_transfer_drawer(ctx: &egui::Context, app: &mut ZipCatApp, p: &Pale
         return;
     }
 
-    egui::TopBottomPanel::bottom("transfer_manager_drawer")
+    egui::Panel::bottom("transfer_manager_drawer")
         .resizable(true)
-        .default_height(225.0)
-        .height_range(155.0..=420.0)
+        .default_size(225.0)
+        .size_range(155.0..=420.0)
+        .show_separator_line(false)
         .frame(
             egui::Frame::new()
                 .fill(p.panel_bg)
                 .inner_margin(Margin::symmetric(14, 8)),
         )
-        .show(ctx, |ui| {
+        .show(ui, |ui| {
             let r = ui.max_rect();
             ui.painter().line_segment(
                 [

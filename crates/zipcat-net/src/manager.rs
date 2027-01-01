@@ -161,6 +161,10 @@ pub struct NetManager {
 
 impl NetManager {
     pub fn new() -> Self {
+        #[allow(deprecated)]
+        {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+        }
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)
             .thread_name("zipcat-net-io")
@@ -290,8 +294,10 @@ impl NetManager {
         let kh = Arc::clone(&self.known_hosts);
         let sessions = Arc::clone(&self.sessions);
         let session_id = self.next_session_id.fetch_add(1, Ordering::Relaxed);
+        let site_on_panic = site.clone();
+        let tx_panic = tx.clone();
 
-        self.runtime.spawn(async move {
+        let join = self.runtime.spawn(async move {
             let conn_res = if site.protocol.is_ssh_family() {
                 SshConnection::connect(site.clone(), kh)
                     .await
@@ -339,6 +345,22 @@ impl NetManager {
                         error,
                     });
                 }
+            }
+        });
+        self.runtime.spawn(async move {
+            if let Err(err) = join.await
+                && err.is_panic()
+            {
+                let err_val = if site_on_panic.protocol.is_ssh_family() {
+                    NetError::Ssh("Internal driver error during SSH handshake".into())
+                } else {
+                    NetError::Ftp("Internal driver error during FTP/FTPS handshake".into())
+                };
+                let _ = tx_panic.send(NetUiEvent::ConnectFailed {
+                    target_secondary_pane,
+                    site: site_on_panic,
+                    error: err_val,
+                });
             }
         });
     }
@@ -507,13 +529,17 @@ impl NetManager {
         let tx = self.ui_tx.clone();
 
         std::thread::spawn(move || {
-            let reader = SparseRemoteSftpReader::new(
-                rt,
-                ssh_c,
-                remote_zip_path.clone(),
-                remote_zip_size,
-            );
-            let result = list_zip_from_reader(reader).map_err(|e| e.to_string());
+            let zip_for_reader = remote_zip_path.clone();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let reader = SparseRemoteSftpReader::new(
+                    rt,
+                    ssh_c,
+                    zip_for_reader,
+                    remote_zip_size,
+                );
+                list_zip_from_reader(reader).map_err(|e| e.to_string())
+            }))
+            .unwrap_or_else(|_| Err("Remote ZIP stream encountered an internal error".into()));
             let _ = tx.send(NetUiEvent::RemoteZipOpened {
                 session_id,
                 target_secondary_pane,

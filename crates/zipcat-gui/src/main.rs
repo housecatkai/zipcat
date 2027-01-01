@@ -10,9 +10,12 @@ mod state;
 mod theme;
 mod transfer_ui;
 
+use std::io::Write as _;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use eframe::egui;
+use raw_window_handle::RawWindowHandle;
 use zipcat_core::ArchiveFormat;
 use zipcat_net::TransferRequest;
 
@@ -21,10 +24,89 @@ use crate::state::{PaneLocation, ZipCatApp, parse_launch_args};
 const DEFAULT_WINDOW_SIZE: egui::Vec2 = egui::vec2(1240.0, 760.0);
 const MIN_WINDOW_SIZE: egui::Vec2 = egui::vec2(840.0, 520.0);
 
+/// Clamps restored window geometry so corrupted or sub-minimum persisted window bounds
+/// can never create an off-screen or zero-sized viewport.
+fn restore_window_bounds(viewport: egui::ViewportBuilder) -> egui::ViewportBuilder {
+    let saved = viewport.inner_size.unwrap_or(DEFAULT_WINDOW_SIZE);
+    let clamp_dim = |value: f32, minimum: f32, fallback: f32| {
+        if value.is_finite() {
+            value.max(minimum)
+        } else {
+            fallback
+        }
+    };
+    let mut out = viewport.with_inner_size(egui::vec2(
+        clamp_dim(saved.x, MIN_WINDOW_SIZE.x, DEFAULT_WINDOW_SIZE.x),
+        clamp_dim(saved.y, MIN_WINDOW_SIZE.y, DEFAULT_WINDOW_SIZE.y),
+    ));
+    if let Some(pos) = out.position
+        && (!pos.x.is_finite()
+            || !pos.y.is_finite()
+            || pos.x < -3200.0
+            || pos.y < -3200.0
+            || (pos.x < 0.0 && pos.y < 0.0 && out.maximized != Some(true)))
+    {
+        out.position = None;
+    }
+    out
+}
+
+/// Stable `eframe` UI state path (`%LOCALAPPDATA%\ZipCat\ui-state.ron`), isolating `eframe 0.37`
+/// from any legacy `eframe 0.31` `%APPDATA%\ZipCat\data\app.ron` geometry.
+fn persistence_path() -> Option<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA")?;
+    let dir = PathBuf::from(local).join("ZipCat");
+    let _ = std::fs::create_dir_all(&dir);
+    Some(dir.join("ui-state.ron"))
+}
+
+/// Privacy-clean panic hook: logs only Rust source location (`file:line:col`), never user paths
+/// or formatted payload strings, to `%LOCALAPPDATA%\ZipCat\crash.log` for diagnostics.
+fn install_panic_diagnostic_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let dir = PathBuf::from(local).join("ZipCat");
+            let _ = std::fs::create_dir_all(&dir);
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("crash.log"))
+            {
+                if let Some(loc) = info.location() {
+                    let _ = writeln!(
+                        file,
+                        "[v{}] panic at {}:{}:{}",
+                        env!("CARGO_PKG_VERSION"),
+                        loc.file(),
+                        loc.line(),
+                        loc.column()
+                    );
+                } else {
+                    let _ = writeln!(file, "[v{}] panic at <unknown>", env!("CARGO_PKG_VERSION"));
+                }
+            }
+        }
+        prev(info);
+    }));
+}
+
+fn try_install_hwnd_subclass(handle_src: &impl raw_window_handle::HasWindowHandle) -> bool {
+    if let Ok(wh) = handle_src.window_handle()
+        && let RawWindowHandle::Win32(h) = wh.as_raw()
+    {
+        zipcat_sys::install_window_subclass(h.hwnd.get());
+        return true;
+    }
+    false
+}
+
 fn main() -> eframe::Result {
+    install_panic_diagnostic_hook();
     let launch = parse_launch_args();
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
+        persistence_path: persistence_path(),
         viewport: egui::ViewportBuilder::default()
             .with_title(format!("ZipCat v{}", env!("CARGO_PKG_VERSION")))
             .with_decorations(false)
@@ -35,6 +117,7 @@ fn main() -> eframe::Result {
                 width: 64,
                 height: 64,
             })),
+        window_builder: Some(Box::new(restore_window_bounds)),
         ..Default::default()
     };
 
@@ -43,7 +126,8 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             theme::install_windows_fonts(&cc.egui_ctx);
-            let app = ZipCatApp::new(launch);
+            let mut app = ZipCatApp::new(launch);
+            app.hwnd_subclassed = try_install_hwnd_subclass(cc);
             app.prefs.theme.apply(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
@@ -51,12 +135,31 @@ fn main() -> eframe::Result {
 }
 
 impl eframe::App for ZipCatApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.poll_background_tasks(ctx);
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if !self.hwnd_subclassed {
+            self.hwnd_subclassed = try_install_hwnd_subclass(frame);
+        }
+
+        let ctx = ui.ctx().clone();
+        self.poll_background_tasks(&ctx);
+
+        // Native window minimization/creation can momentarily yield a 0x0 client area;
+        // defer layout until positive room is available so grid/table math never underflows.
+        let available = ui.available_size();
+        if available.x <= 0.0 || available.y <= 0.0 {
+            ctx.request_repaint_after(Duration::from_millis(50));
+            return;
+        }
+
+        // Ensure clicking anywhere inside an unfocused borderless viewport requests OS focus.
+        let needs_refocus = ctx.input(|i| !i.focused && i.pointer.any_pressed());
+        if needs_refocus {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
 
         let palette = self.prefs.theme.palette();
 
-        // Keyboard shortcuts when no modal text box is actively capturing keys
+        // Keyboard shortcuts when no modal dialog is open
         let modal_open = self.compress_modal.open
             || self.extract_modal.open
             || self.encrypt_modal.open
@@ -67,9 +170,8 @@ impl eframe::App for ZipCatApp {
             || self.vault_modal.open
             || self.remote_mkdir_modal.is_some();
 
-        // Query `wants_keyboard_input()` OUTSIDE `ctx.input_mut(...)` — calling `ctx.*`
-        // inside `ctx.input_mut` re-enters `egui::Context`'s internal RwLock and deadlocks!
-        let wants_kb = ctx.wants_keyboard_input();
+        // Query `egui_wants_keyboard_input()` OUTSIDE `ctx.input_mut(...)`.
+        let wants_kb = ctx.egui_wants_keyboard_input();
 
         if !modal_open {
             // Windows File Explorer address bar shortcuts (`Ctrl+L`, `Alt+D`, `F4`)
@@ -139,7 +241,7 @@ impl eframe::App for ZipCatApp {
                 self.add_new_tab();
             }
             if close_tab {
-                let idx = self.active_tab;
+                let idx = self.active_tab_index();
                 self.close_tab(idx);
             }
             if new_arch {
@@ -158,7 +260,10 @@ impl eframe::App for ZipCatApp {
             i.raw
                 .dropped_files
                 .iter()
-                .filter_map(|f| f.path.clone())
+                .filter_map(|f| {
+                    let p = f.path();
+                    (!p.as_os_str().is_empty()).then(|| p.to_path_buf())
+                })
                 .collect()
         });
         if !dropped.is_empty() {
@@ -203,14 +308,14 @@ impl eframe::App for ZipCatApp {
         }
 
         // Chrome & Panels (Order matters in egui: Top/Bottom -> Left/Right -> Central)
-        chrome::render_titlebar(ctx, self, &palette);
-        chrome::render_action_ribbon(ctx, self, &palette);
-        chrome::render_statusbar(ctx, self, &palette);
-        transfer_ui::render_transfer_drawer(ctx, self, &palette);
-        chrome::render_sidebar(ctx, self, &palette);
-        inspector_ui::render_inspector(ctx, self, &palette);
-        pane_ui::render_workspace(ctx, self, &palette);
-        modals_ui::render_modals_and_toast(ctx, self, &palette);
-        chrome::window_border_and_resize(ctx, &palette);
+        chrome::render_titlebar(ui, &ctx, self, &palette);
+        chrome::render_action_ribbon(ui, &ctx, self, &palette);
+        chrome::render_statusbar(ui, self, &palette);
+        transfer_ui::render_transfer_drawer(ui, self, &palette);
+        chrome::render_sidebar(ui, self, &palette);
+        inspector_ui::render_inspector(ui, &ctx, self, &palette);
+        pane_ui::render_workspace(ui, self, &palette);
+        modals_ui::render_modals_and_toast(&ctx, self, &palette);
+        chrome::window_border_and_resize(&ctx, &palette);
     }
 }

@@ -14,19 +14,27 @@ use zipcat_net::{ProtocolKind, SiteProfile, VaultProtection, join_remote_path};
 use crate::state::{VaultModalMode, ZipCatApp};
 use crate::theme::{self, ACCENT, BAD, GREEN, Palette, WARN, icon};
 
-pub fn render_network_modals(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
-    if app.site_modal.open {
-        render_site_manager_modal(ctx, app, p);
-    }
+/// Renders at most ONE high-priority blocking network modal (`host_key_modal`, `vault_modal`,
+/// or `remote_mkdir_modal`) so two `egui::Modal` layers never stack on top of `site_modal`
+/// or `settings_modal` and fight over keyboard focus!
+pub fn render_top_priority_network_modal(
+    ctx: &egui::Context,
+    app: &mut ZipCatApp,
+    p: &Palette,
+) -> bool {
     if app.host_key_modal.is_some() {
         render_host_key_modal(ctx, app, p);
+        return true;
     }
     if app.vault_modal.open {
         render_vault_passphrase_modal(ctx, app, p);
+        return true;
     }
     if app.remote_mkdir_modal.is_some() {
         render_remote_mkdir_modal(ctx, app, p);
+        return true;
     }
+    false
 }
 
 fn net_modal_frame(p: &Palette) -> egui::Frame {
@@ -63,7 +71,7 @@ fn net_modal_header(ui: &mut Ui, title: &str, p: &Palette) -> bool {
 // 1. Site Manager & Quick-Connect Modal
 // ============================================================================
 
-fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
+pub fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
     let mut connect_single = false;
     let mut connect_both = false;
     let mut save_to_vault = false;
@@ -76,9 +84,10 @@ fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palet
     let saved_sites: Vec<SiteProfile> = app.vault.sites().to_vec();
     let vault_locked = app.vault.is_locked();
     let vault_mode = app.vault.protection();
-    let agent_live = zipcat_sys::is_openssh_agent_available();
+    // Cached once when opening the modal (never block the UI thread calling WaitNamedPipeW at 60 Hz!).
+    let agent_live = app.site_modal.ssh_agent_available;
 
-    let modal = egui::Modal::new(Id::new("site_manager_modal"))
+    let modal = egui::Modal::new(Id::unique("site_manager_modal"))
         .frame(net_modal_frame(p))
         .show(ctx, |ui| {
             ui.set_width(690.0);
@@ -174,6 +183,7 @@ fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palet
                                     app.site_modal.password_input.clear();
                                     app.site_modal.inline_key_input.clear();
                                     app.site_modal.error = None;
+                                    app.site_modal.focus_host_on_open = true;
                                 }
                             });
                         });
@@ -193,6 +203,7 @@ fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palet
                             );
                         } else {
                             egui::ScrollArea::vertical()
+                                .id_salt("saved_sites_scroll")
                                 .max_height(275.0)
                                 .show(ui, |ui| {
                                     for site in &saved_sites {
@@ -264,6 +275,7 @@ fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palet
                             });
                     }
 
+                    let mut enter_submit = false;
                     egui::Grid::new("site_form_grid")
                         .num_columns(2)
                         .spacing([12.0, 8.0])
@@ -298,17 +310,28 @@ fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palet
                             ui.add_sized(
                                 [320.0, 26.0],
                                 egui::TextEdit::singleline(&mut app.site_modal.draft.label)
+                                    .id(Id::unique("site_label_input"))
                                     .hint_text("Optional bookmark name (e.g. Prod NAS)"),
                             );
                             ui.end_row();
 
                             ui.label(RichText::new("Host & Port").color(p.text_secondary));
                             ui.horizontal(|ui| {
-                                ui.add_sized(
+                                let host_resp = ui.add_sized(
                                     [238.0, 26.0],
                                     egui::TextEdit::singleline(&mut app.site_modal.draft.host)
-                                        .hint_text("hostname or IP (e.g. 10.0.0.5)"),
+                                        .id(Id::unique("site_host_input"))
+                                        .hint_text("hostname, IP, or sftp://user@host"),
                                 );
+                                if app.site_modal.focus_host_on_open {
+                                    host_resp.request_focus();
+                                    app.site_modal.focus_host_on_open = false;
+                                }
+                                if host_resp.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                {
+                                    enter_submit = true;
+                                }
                                 ui.add_sized(
                                     [74.0, 26.0],
                                     egui::DragValue::new(&mut app.site_modal.draft.port)
@@ -319,11 +342,17 @@ fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palet
                             ui.end_row();
 
                             ui.label(RichText::new("Username").color(p.text_secondary));
-                            ui.add_sized(
+                            let user_resp = ui.add_sized(
                                 [320.0, 26.0],
                                 egui::TextEdit::singleline(&mut app.site_modal.draft.username)
+                                    .id(Id::unique("site_user_input"))
                                     .hint_text("root / deploy / anonymous"),
                             );
+                            if user_resp.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            {
+                                enter_submit = true;
+                            }
                             ui.end_row();
 
                             ui.label(RichText::new("Authentication").color(p.text_secondary));
@@ -381,6 +410,7 @@ fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palet
                                         egui::TextEdit::singleline(
                                             &mut app.site_modal.key_file_input,
                                         )
+                                        .id(Id::unique("site_keyfile_input"))
                                         .hint_text("C:\\Users\\...\\.ssh\\id_ed25519"),
                                     );
                                     if ui.button("Browse…").clicked()
@@ -399,6 +429,7 @@ fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palet
                                 ui.add_sized(
                                     [320.0, 56.0],
                                     egui::TextEdit::multiline(&mut app.site_modal.inline_key_input)
+                                        .id(Id::unique("site_inlinekey_input"))
                                         .font(egui::TextStyle::Monospace)
                                         .hint_text("-----BEGIN OPENSSH PRIVATE KEY-----"),
                                 );
@@ -413,11 +444,12 @@ fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palet
                                 };
                                 ui.label(RichText::new(pw_lbl).color(p.text_secondary));
                                 ui.horizontal(|ui| {
-                                    ui.add_sized(
+                                    let pw_resp = ui.add_sized(
                                         [262.0, 26.0],
                                         egui::TextEdit::singleline(
                                             &mut app.site_modal.password_input,
                                         )
+                                        .id(Id::unique("site_pw_input"))
                                         .password(!app.site_modal.show_secret)
                                         .hint_text(if app.site_modal.auth_choice == 0 {
                                             "Server password"
@@ -425,6 +457,11 @@ fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palet
                                             "Optional key passphrase"
                                         }),
                                     );
+                                    if pw_resp.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                    {
+                                        enter_submit = true;
+                                    }
                                     let eye = if app.site_modal.show_secret {
                                         "Hide"
                                     } else {
@@ -438,13 +475,19 @@ fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palet
                             }
 
                             ui.label(RichText::new("Remote Folder").color(p.text_secondary));
-                            ui.add_sized(
+                            let dir_resp = ui.add_sized(
                                 [320.0, 26.0],
                                 egui::TextEdit::singleline(
                                     &mut app.site_modal.draft.default_remote_dir,
                                 )
+                                .id(Id::unique("site_dir_input"))
                                 .hint_text("/"),
                             );
+                            if dir_resp.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            {
+                                enter_submit = true;
+                            }
                             ui.end_row();
 
                             if matches!(
@@ -459,6 +502,10 @@ fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palet
                                 ui.end_row();
                             }
                         });
+
+                    if enter_submit {
+                        connect_single = true;
+                    }
 
                     if let Some(err) = &app.site_modal.error {
                         ui.label(RichText::new(err).size(11.8).color(BAD));
@@ -540,8 +587,7 @@ fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palet
         match app.site_modal.build_profile() {
             Ok(profile) => match app.vault.upsert_site(profile.clone()) {
                 Ok(()) => {
-                    app.site_modal.selected_site_id = Some(profile.id);
-                    app.site_modal.error = None;
+                    app.site_modal.load_site(&profile);
                     app.show_toast("Saved site to encrypted Vault");
                 }
                 Err(e) => app.site_modal.error = Some(e.to_string()),
@@ -552,6 +598,11 @@ fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palet
     if connect_single || connect_both {
         match app.site_modal.build_profile() {
             Ok(profile) => {
+                app.site_modal.draft.protocol = profile.protocol;
+                app.site_modal.draft.host = profile.host.clone();
+                app.site_modal.draft.port = profile.port;
+                app.site_modal.draft.username = profile.username.clone();
+                app.site_modal.draft.default_remote_dir = profile.default_remote_dir.clone();
                 app.site_modal.error = None;
                 let is_sec = app.prefs.dual_pane && app.secondary_focused;
                 let dir = Some(profile.default_remote_dir.clone());
@@ -579,7 +630,7 @@ fn render_host_key_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
     let mut trust_clicked = false;
     let mut abort_clicked = false;
 
-    egui::Modal::new(Id::new("ssh_host_key_modal"))
+    let modal = egui::Modal::new(Id::unique("ssh_host_key_modal"))
         .frame(net_modal_frame(p))
         .show(ctx, |ui| {
             ui.set_width(470.0);
@@ -663,6 +714,10 @@ fn render_host_key_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
             });
         });
 
+    if modal.should_close() {
+        abort_clicked = true;
+    }
+
     if trust_clicked {
         if let Some(st) = app.host_key_modal.take() {
             let _ = app.net.known_hosts.trust_host(
@@ -680,10 +735,11 @@ fn render_host_key_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
         }
     } else if abort_clicked {
         if let Some(st) = app.host_key_modal.take() {
+            let tab_idx = app.active_tab_index();
             let pane = if st.target_secondary_pane {
                 &mut app.secondary_pane
             } else {
-                &mut app.tabs[app.active_tab]
+                &mut app.tabs[tab_idx]
             };
             pane.navigate_local(zipcat_core::fs_nav::default_start_dir(), false);
         }
@@ -699,7 +755,7 @@ fn render_vault_passphrase_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &P
     let mut submit = false;
     let is_enable = app.vault_modal.mode == VaultModalMode::EnableMasterPassphrase;
 
-    let modal = egui::Modal::new(Id::new("vault_passphrase_modal"))
+    let modal = egui::Modal::new(Id::unique("vault_passphrase_modal"))
         .frame(net_modal_frame(p))
         .show(ctx, |ui| {
             ui.set_width(420.0);
@@ -727,9 +783,13 @@ fn render_vault_passphrase_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &P
             let resp = ui.add_sized(
                 [ui.available_width(), 28.0],
                 egui::TextEdit::singleline(&mut app.vault_modal.passphrase)
+                    .id(Id::unique("vault_master_pw_input"))
                     .password(true)
                     .hint_text("Master Passphrase"),
             );
+            if ui.memory(|m| m.focused().is_none()) && !resp.lost_focus() {
+                resp.request_focus();
+            }
             if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !is_enable {
                 submit = true;
             }
@@ -738,6 +798,7 @@ fn render_vault_passphrase_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &P
                 let c_resp = ui.add_sized(
                     [ui.available_width(), 28.0],
                     egui::TextEdit::singleline(&mut app.vault_modal.confirm)
+                        .id(Id::unique("vault_master_confirm_input"))
                         .password(true)
                         .hint_text("Confirm Master Passphrase"),
                 );
@@ -798,6 +859,12 @@ fn render_vault_passphrase_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &P
             {
                 Ok(()) => {
                     app.vault_modal = Default::default();
+                    if app.site_modal.open && app.site_modal.draft.host.is_empty() {
+                        if let Some(first) = app.vault.sites().first().cloned() {
+                            app.site_modal.load_site(&first);
+                        }
+                        app.site_modal.focus_host_on_open = true;
+                    }
                     app.show_toast("Credential Vault unlocked");
                 }
                 Err(e) => app.vault_modal.error = Some(e.to_string()),
@@ -815,7 +882,7 @@ fn render_remote_mkdir_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palet
     let mut close = false;
 
     if let Some(st) = &mut app.remote_mkdir_modal {
-        let modal = egui::Modal::new(Id::new("remote_mkdir_modal"))
+        let modal = egui::Modal::new(Id::unique("remote_mkdir_modal"))
             .frame(net_modal_frame(p))
             .show(ctx, |ui| {
                 ui.set_width(370.0);
@@ -830,8 +897,12 @@ fn render_remote_mkdir_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palet
                 );
                 let resp = ui.add_sized(
                     [ui.available_width(), 28.0],
-                    egui::TextEdit::singleline(&mut st.folder_name),
+                    egui::TextEdit::singleline(&mut st.folder_name)
+                        .id(Id::unique("remote_mkdir_name_input")),
                 );
+                if ui.memory(|m| m.focused().is_none()) && !resp.lost_focus() {
+                    resp.request_focus();
+                }
                 if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     create = true;
                 }

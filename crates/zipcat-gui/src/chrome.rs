@@ -22,10 +22,10 @@ pub fn window_border_and_resize(ctx: &egui::Context, p: &Palette) {
         return;
     }
 
-    let rect = ctx.screen_rect();
+    let rect = ctx.content_rect();
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Foreground,
-        Id::new("zipcat-window-frame"),
+        Id::unique("zipcat-window-frame"),
     ));
     painter.rect_stroke(
         rect.shrink(0.5),
@@ -80,11 +80,12 @@ pub fn window_border_and_resize(ctx: &egui::Context, p: &Palette) {
 }
 
 /// Custom 38px Titlebar with ZipCat mark, open Explorer/Archive tabs, theme switcher, and window buttons.
-pub fn render_titlebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
+pub fn render_titlebar(ui: &mut Ui, ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
     let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
 
-    egui::TopBottomPanel::top("custom_titlebar")
-        .exact_height(38.0)
+    egui::Panel::top("custom_titlebar")
+        .exact_size(38.0)
+        .show_separator_line(false)
         .frame(
             egui::Frame::new()
                 .fill(p.titlebar_bg)
@@ -95,18 +96,37 @@ pub fn render_titlebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                     bottom: 0,
                 }),
         )
-        .show(ctx, |ui| {
+        .show(ui, |ui| {
             let bar_rect = ui.max_rect();
             ui.painter().line_segment(
                 [bar_rect.left_bottom(), bar_rect.right_bottom()],
                 Stroke::new(1.0_f32, p.border_surf),
             );
 
+            // Background titlebar drag & double-click maximize (placed behind widgets like TaskCat)
+            let drag_rect = Rect::from_min_max(
+                bar_rect.min,
+                Pos2::new(
+                    (bar_rect.right() - 195.0).max(bar_rect.left()),
+                    bar_rect.bottom(),
+                ),
+            );
+            let bg_drag = ui.interact(
+                drag_rect,
+                Id::unique("custom_titlebar_bg_drag"),
+                Sense::click_and_drag(),
+            );
+            if bg_drag.double_clicked() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized));
+            } else if bg_drag.drag_started_by(egui::PointerButton::Primary) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
 
-                // Brand Logo + Name + subtle BETA pill
-                let logo_id = Id::new("zipcat-titlebar-logo");
+                // Brand Logo + Name
+                let logo_id = Id::unique("zipcat-titlebar-logo");
                 let logo_tex = ui
                     .data(|d| d.get_temp::<TextureHandle>(logo_id))
                     .unwrap_or_else(|| {
@@ -133,13 +153,14 @@ pub fn render_titlebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                 let mut close_idx = None;
                 let tab_count = app.tabs.len();
 
-                for idx in 0..tab_count {
-                    let is_active = idx == app.active_tab;
-                    let title = app.tabs[idx].tab_title();
-                    let is_enc = app.tabs[idx].is_encrypted_archive();
-                    let is_arch = app.tabs[idx].is_in_archive();
-                    let is_remote = app.tabs[idx].is_remote();
-                    let is_unenc_remote = app.tabs[idx].is_unencrypted_remote();
+                let active_idx = app.active_tab_index();
+                for (idx, tab) in app.tabs.iter().enumerate() {
+                    let is_active = idx == active_idx;
+                    let title = tab.tab_title();
+                    let is_enc = tab.is_encrypted_archive();
+                    let is_arch = tab.is_in_archive();
+                    let is_remote = tab.is_remote();
+                    let is_unenc_remote = tab.is_unencrypted_remote();
                     let closable = tab_count > 1 || is_arch || is_remote;
 
                     let tab_resp = draw_titlebar_tab(
@@ -193,16 +214,6 @@ pub fn render_titlebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                     app.add_new_tab();
                 }
 
-                // Drag area + Right window controls
-                let remaining = (ui.available_width() - 200.0).max(12.0);
-                let (_, drag_resp) =
-                    ui.allocate_exact_size(Vec2::new(remaining, 38.0), Sense::click_and_drag());
-                if drag_resp.double_clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized));
-                } else if drag_resp.drag_started_by(egui::PointerButton::Primary) {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                }
-
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     draw_window_controls(ui, ctx, is_maximized, p);
@@ -250,7 +261,7 @@ fn draw_titlebar_tab(
 ) -> TabHit {
     let font = FontId::proportional(12.2);
     let text_w = ui
-        .fonts(|f| f.layout_no_wrap(title.to_owned(), font.clone(), p.text_primary))
+        .fonts_mut(|f| f.layout_no_wrap(title.to_owned(), font.clone(), p.text_primary))
         .size()
         .x
         .min(155.0);
@@ -273,11 +284,12 @@ fn draw_titlebar_tab(
     };
     let body_hit_rect = Rect::from_min_max(tab_rect.min, Pos2::new(body_right, tab_rect.bottom()));
 
-    let tab_resp = ui.interact(body_hit_rect, ui.id().with(("tab_body", tab_idx)), Sense::click());
+    let tab_resp =
+        ui.interact(body_hit_rect, ui.scope_id().with(("tab_body", tab_idx)), Sense::click());
     let close_resp = if closable {
         Some(ui.interact(
             close_rect,
-            ui.id().with(("tab_close", tab_idx)),
+            ui.scope_id().with(("tab_close", tab_idx)),
             Sense::click(),
         ))
     } else {
@@ -365,7 +377,7 @@ fn draw_titlebar_tab(
         break_anywhere: true,
         overflow_character: Some('…'),
     };
-    let galley = ui.fonts(|f| f.layout_job(job));
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
     ui.painter().galley(
         Pos2::new(text_x, tab_rect.center().y - galley.size().y * 0.5),
         galley,
@@ -486,19 +498,20 @@ fn draw_window_controls(ui: &mut Ui, ctx: &egui::Context, is_maximized: bool, p:
 }
 
 /// Responsive Primary Action Ribbon.
-pub fn render_action_ribbon(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
+pub fn render_action_ribbon(ui: &mut Ui, ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
     let has_target_archive = app.active_pane().target_archive_for_action().is_some();
-    let win_w = ctx.screen_rect().width();
+    let win_w = ctx.content_rect().width();
     let compact_ribbon = win_w < 930.0;
 
-    egui::TopBottomPanel::top("action_ribbon")
-        .exact_height(46.0)
+    egui::Panel::top("action_ribbon")
+        .exact_size(46.0)
+        .show_separator_line(false)
         .frame(
             egui::Frame::new()
                 .fill(p.panel_bg)
                 .inner_margin(Margin::symmetric(14, 8)),
         )
-        .show(ctx, |ui| {
+        .show(ui, |ui| {
             let rect = ui.max_rect();
             ui.painter().line_segment(
                 [
@@ -650,7 +663,9 @@ pub fn render_action_ribbon(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palett
                     let search_w = (ui.available_width() - 8.0).clamp(110.0, 210.0);
                     ui.add_sized(
                         [search_w, 30.0],
-                        egui::TextEdit::singleline(&mut app.filter).hint_text("Filter files…"),
+                        egui::TextEdit::singleline(&mut app.filter)
+                            .id(Id::unique("ribbon_filter_input"))
+                            .hint_text("Filter files…"),
                     );
                 });
             });
@@ -658,19 +673,20 @@ pub fn render_action_ribbon(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palett
 }
 
 /// Slim collapsible left sidebar (collapsed to `52px` by default; zero recent-file tracking).
-pub fn render_sidebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
+pub fn render_sidebar(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
     let collapsed = app.prefs.sidebar_collapsed;
     let width = if collapsed { 52.0 } else { 192.0 };
 
-    egui::SidePanel::left("left_sidebar")
-        .exact_width(width)
+    egui::Panel::left("left_sidebar")
+        .exact_size(width)
         .resizable(false)
+        .show_separator_line(false)
         .frame(
             egui::Frame::new()
                 .fill(p.panel_bg)
                 .inner_margin(Margin::symmetric(if collapsed { 6 } else { 8 }, 10)),
         )
-        .show(ctx, |ui| {
+        .show(ui, |ui| {
             let panel_rect = ui.max_rect();
             let margin_x = if collapsed { 6.0 } else { 8.0 };
             ui.painter().line_segment(
@@ -856,7 +872,7 @@ pub fn render_sidebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
 }
 
 /// Quiet, clean 26px Bottom Status Bar.
-pub fn render_statusbar(ctx: &egui::Context, app: &ZipCatApp, p: &Palette) {
+pub fn render_statusbar(ui: &mut Ui, app: &ZipCatApp, p: &Palette) {
     let (items_label, sel_label, unencrypted_warn) = match &app.active_pane().location {
         PaneLocation::Local { items, .. } => {
             let total_bytes: u64 = items.iter().filter(|i| !i.is_dir).map(|i| i.size).sum();
@@ -951,14 +967,15 @@ pub fn render_statusbar(ctx: &egui::Context, app: &ZipCatApp, p: &Palette) {
         }
     };
 
-    egui::TopBottomPanel::bottom("statusbar")
-        .exact_height(26.0)
+    egui::Panel::bottom("statusbar")
+        .exact_size(26.0)
+        .show_separator_line(false)
         .frame(
             egui::Frame::new()
                 .fill(p.titlebar_bg)
                 .inner_margin(Margin::symmetric(14, 0)),
         )
-        .show(ctx, |ui| {
+        .show(ui, |ui| {
             let rect = ui.max_rect();
             ui.painter().line_segment(
                 [

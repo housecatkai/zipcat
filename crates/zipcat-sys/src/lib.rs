@@ -92,6 +92,80 @@ pub fn is_openssh_agent_available() -> bool {
     std::env::var_os("SSH_AUTH_SOCK").is_some()
 }
 
+#[cfg(windows)]
+const ZIPCAT_SUBCLASS_ID: usize = 0x5A43_4154; // "ZCAT"
+
+#[cfg(windows)]
+unsafe extern "system" fn zipcat_window_subclass_proc(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    umsg: u32,
+    wparam: windows_sys::Win32::Foundation::WPARAM,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+    uidsubclass: usize,
+    _dwrefdata: usize,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, MA_ACTIVATE, MNC_CLOSE, SetForegroundWindow, WM_LBUTTONDOWN,
+        WM_MBUTTONDOWN, WM_MENUCHAR, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_NCLBUTTONDOWN,
+        WM_RBUTTONDOWN, WM_XBUTTONDOWN,
+    };
+
+    match umsg {
+        // Custom-chrome Win32 windows without a native menu bar otherwise fall through
+        // `DefWindowProcW` returning `MNC_IGNORE (0)`, causing Windows to play `MessageBeep`
+        // (the system chime) on typed characters whenever `Alt` or menu state was active.
+        WM_MENUCHAR => (MNC_CLOSE as isize) << 16,
+        WM_MOUSEACTIVATE => MA_ACTIVATE as isize,
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN | WM_NCLBUTTONDOWN => {
+            // Ensure clicking anywhere inside our borderless window immediately activates
+            // and restores Win32 keyboard focus (`WM_SETFOCUS`) on the very first click.
+            // SAFETY: `hwnd` is the live window handle delivered to its own subclass procedure.
+            unsafe {
+                if GetForegroundWindow() != hwnd {
+                    let _ = SetForegroundWindow(hwnd);
+                }
+                if GetFocus() != hwnd {
+                    let _ = SetFocus(hwnd);
+                }
+                DefSubclassProc(hwnd, umsg, wparam, lparam)
+            }
+        }
+        WM_NCDESTROY => {
+            // SAFETY: Removing our own subclass during `WM_NCDESTROY` before chaining to `DefSubclassProc`.
+            unsafe {
+                let _ = RemoveWindowSubclass(hwnd, Some(zipcat_window_subclass_proc), uidsubclass);
+                DefSubclassProc(hwnd, umsg, wparam, lparam)
+            }
+        }
+        _ => {
+            // SAFETY: Forwarding unhandled messages to the previous `winit` window procedure.
+            unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
+        }
+    }
+}
+
+/// Install a lightweight Win32 window subclass on ZipCat's top-level `HWND` that:
+/// 1. Silences `WM_MENUCHAR` (`MNC_CLOSE`) so Windows never plays the system chime on text input.
+/// 2. Guarantees click-to-activate (`WM_MOUSEACTIVATE`) and immediate Win32 keyboard focus
+///    (`SetForegroundWindow` + `SetFocus`) when clicking anywhere on the borderless window.
+#[cfg(windows)]
+pub fn install_window_subclass(raw_hwnd: isize) {
+    use windows_sys::Win32::UI::Shell::SetWindowSubclass;
+    if raw_hwnd == 0 {
+        return;
+    }
+    let hwnd = raw_hwnd as windows_sys::Win32::Foundation::HWND;
+    // SAFETY: `hwnd` is a valid top-level window handle created on the current UI thread by `eframe`/`winit`.
+    unsafe {
+        let _ = SetWindowSubclass(hwnd, Some(zipcat_window_subclass_proc), ZIPCAT_SUBCLASS_ID, 0);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn install_window_subclass(_raw_hwnd: isize) {}
+
 /// Encrypt (`seal`) secret bytes using Windows DPAPI (`CryptProtectData`) bound to the
 /// current signed-in Windows user account (`CRYPTPROTECT_UI_FORBIDDEN`) plus optional `entropy`.
 #[cfg(windows)]

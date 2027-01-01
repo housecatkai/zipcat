@@ -12,20 +12,21 @@ use eframe::egui::{
 use crate::state::{PaneLocation, ZipCatApp};
 use crate::theme::{self, ACCENT, GREEN, PURPLE, Palette, icon};
 
-pub fn render_inspector(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
+pub fn render_inspector(ui: &mut Ui, ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
     if !app.prefs.show_inspector {
         return;
     }
 
-    egui::SidePanel::right("right_inspector")
-        .exact_width(300.0)
+    egui::Panel::right("right_inspector")
+        .exact_size(300.0)
         .resizable(false)
+        .show_separator_line(false)
         .frame(
             egui::Frame::new()
                 .fill(p.panel_bg)
                 .inner_margin(Margin::symmetric(12, 10)),
         )
-        .show(ctx, |ui| {
+        .show(ui, |ui| {
             let panel_rect = ui.max_rect();
             ui.painter().line_segment(
                 [
@@ -313,7 +314,7 @@ fn copyable_hash_box(ui: &mut Ui, text: &str, p: &Palette) -> bool {
         break_anywhere: true,
         overflow_character: Some('…'),
     };
-    let galley = ui.fonts(|f| f.layout_job(job));
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
     ui.painter().galley(
         Pos2::new(rect.left() + 6.0, rect.center().y - galley.size().y * 0.5),
         galley,
