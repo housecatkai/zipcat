@@ -13,6 +13,8 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of ZipCat is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
+    <Icon Id="ZipCat.ico" SourceFile="assets\zipcat.ico" />
+    <Property Id="ARPPRODUCTICON" Value="ZipCat.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/housecatkai/zipcat" />
     <Property Id="ARPHELPLINK" Value="https://github.com/housecatkai/zipcat/issues" />
 
@@ -54,6 +56,7 @@
                     Name="ZipCat"
                     Description="Fast, lightweight Rust archive manager"
                     Target="[INSTALLFOLDER]zipcat.exe"
+                    Icon="ZipCat.ico"
                     WorkingDirectory="INSTALLFOLDER" />
           <RemoveFolder Id="RemoveZipCatMenuFolder" On="uninstall" />
           <RegistryValue Root="HKCU"

@@ -9,7 +9,7 @@
   <em>Archiving, extraction, and AES-256 content + filename encryption — with a modern Obsidian &amp; Orange UI.</em>
 </p>
 
-> **Status: v0.1.1 (BETA)** — Active development. Core engine, CLI (`zc`), silent auto-updater, and native GUI (`zipcat`) are live.
+> **Status: v0.1.2 (BETA)** — Active development. Full 7-Zip-style File & Archive Explorer GUI (`zipcat`), CLI (`zc`), and silent auto-updater are live.
 
 ---
 

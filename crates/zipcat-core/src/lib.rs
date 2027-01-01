@@ -2,7 +2,10 @@
 
 pub mod archive;
 pub mod crypto;
+pub mod fs_nav;
+pub mod jobs;
 pub mod updater;
+pub mod vfs;
 pub mod zipslip;
 
 use std::path::Path;
@@ -24,26 +27,45 @@ pub enum ArchiveFormat {
 }
 
 impl ArchiveFormat {
+    pub const ALL: [Self; 5] = [
+        Self::SevenZip,
+        Self::Zip,
+        Self::TarZst,
+        Self::TarGz,
+        Self::Tar,
+    ];
+
     /// Detect archive format from a file path's extension.
     pub fn from_path(path: &Path) -> Option<Self> {
         let name = path.file_name()?.to_string_lossy().to_ascii_lowercase();
-        if name.ends_with(".tar.zst") || name.ends_with(".tzst") {
+        let stripped = strip_split_suffix(&name);
+        if stripped.ends_with(".tar.zst") || stripped.ends_with(".tzst") {
             Some(Self::TarZst)
-        } else if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+        } else if stripped.ends_with(".tar.gz") || stripped.ends_with(".tgz") {
             Some(Self::TarGz)
-        } else if name.ends_with(".tar") {
+        } else if stripped.ends_with(".tar") {
             Some(Self::Tar)
-        } else if name.ends_with(".7z") {
+        } else if stripped.ends_with(".7z") {
             Some(Self::SevenZip)
-        } else if name.ends_with(".zip")
-            || name.ends_with(".jar")
-            || name.ends_with(".apk")
-            || name.ends_with(".epub")
-            || name.ends_with(".docx")
+        } else if stripped.ends_with(".zip")
+            || stripped.ends_with(".jar")
+            || stripped.ends_with(".apk")
+            || stripped.ends_with(".epub")
+            || stripped.ends_with(".docx")
         {
             Some(Self::Zip)
         } else {
             None
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::SevenZip => "7z",
+            Self::Zip => "zip",
+            Self::Tar => "tar",
+            Self::TarGz => "tar.gz",
+            Self::TarZst => "tar.zst",
         }
     }
 
@@ -57,10 +79,35 @@ impl ArchiveFormat {
         }
     }
 
+    pub fn short_badge(self) -> &'static str {
+        match self {
+            Self::SevenZip => "7z · LZMA2",
+            Self::Zip => "ZIP · Deflate",
+            Self::Tar => "TAR · Store",
+            Self::TarGz => "TAR · Gzip",
+            Self::TarZst => "TAR · Zstd MT",
+        }
+    }
+
     /// Whether this format natively supports encrypting directory headers/filenames.
     pub fn supports_filename_encryption(self) -> bool {
         matches!(self, Self::SevenZip)
     }
+
+    /// Whether this format natively supports entry data encryption.
+    pub fn supports_encryption(self) -> bool {
+        matches!(self, Self::SevenZip | Self::Zip)
+    }
+}
+
+fn strip_split_suffix(name: &str) -> &str {
+    if let Some((stem, ext)) = name.rsplit_once('.')
+        && ext.len() == 3
+        && ext.bytes().all(|b| b.is_ascii_digit())
+    {
+        return stem;
+    }
+    name
 }
 
 /// Compression level presets mapped to per-codec parameters.
@@ -72,6 +119,47 @@ pub enum CompressionLevel {
     Normal,
     High,
     Ultra,
+}
+
+impl CompressionLevel {
+    pub const ALL: [Self; 5] = [
+        Self::Store,
+        Self::Fast,
+        Self::Normal,
+        Self::High,
+        Self::Ultra,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Store => "Store",
+            Self::Fast => "Fast",
+            Self::Normal => "Normal",
+            Self::High => "High",
+            Self::Ultra => "Ultra",
+        }
+    }
+}
+
+/// How destination file conflicts are resolved during extraction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum OverwriteMode {
+    #[default]
+    Overwrite,
+    Skip,
+    AutoRename,
+}
+
+impl OverwriteMode {
+    pub const ALL: [Self; 3] = [Self::Overwrite, Self::Skip, Self::AutoRename];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Overwrite => "Overwrite existing files",
+            Self::Skip => "Skip existing files",
+            Self::AutoRename => "Auto-rename extracted files",
+        }
+    }
 }
 
 /// Metadata for a single entry inside an archive.
@@ -113,8 +201,10 @@ pub enum ZipCatError {
     UnsupportedFormat(String),
     #[error("unsafe archive entry path rejected (ZipSlip): {0}")]
     UnsafePath(String),
-    #[error("encryption error: {0}")]
+    #[error("password required or incorrect: {0}")]
     Encryption(String),
+    #[error("operation cancelled")]
+    Cancelled,
     #[error("i/o error: {0}")]
     Io(#[from] std::io::Error),
     #[error("archive error: {0}")]

@@ -32,7 +32,7 @@ try {
 
     Copy-Item target\release\zipcat.exe, target\release\zc.exe $stage
     New-Item -ItemType Directory -Path (Join-Path $stage 'assets') -Force | Out-Null
-    Copy-Item assets\logo.svg (Join-Path $stage 'assets')
+    Copy-Item assets\logo.svg, assets\zipcat.ico (Join-Path $stage 'assets')
     Copy-Item README.md, LICENSE, CHANGELOG.md $stage
 
     $zipName = "zipcat-$Version-x86_64-pc-windows-msvc.zip"

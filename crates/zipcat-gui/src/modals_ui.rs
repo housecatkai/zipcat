@@ -1,0 +1,839 @@
+//! Modals matching `mockup/zipcat-mockup.html`:
+//! - Compress / Create Archive Modal
+//! - Extract Archive Modal
+//! - Archive Encryption Settings Modal
+//! - Unlock Encrypted Archive Modal
+//! - Settings Modal
+//! - Bottom-right floating Toast notification.
+
+use eframe::egui::{self, Align, Color32, Id, Layout, Margin, Order, RichText, Stroke, Ui, Vec2};
+use zipcat_core::archive::num_threads;
+use zipcat_core::crypto::Passphrase;
+use zipcat_core::{ArchiveFormat, CompressionLevel, OverwriteMode, RELEASE_CHANNEL};
+
+use crate::state::{UnlockFollowUp, ZipCatApp};
+use crate::theme::{self, ACCENT, GREEN, Palette, WARN, icon};
+
+pub fn render_modals_and_toast(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
+    if app.compress_modal.open {
+        render_compress_modal(ctx, app, p);
+    }
+    if app.extract_modal.open {
+        render_extract_modal(ctx, app, p);
+    }
+    if app.encrypt_modal.open {
+        render_encrypt_modal(ctx, app, p);
+    }
+    if app.unlock_modal.is_some() {
+        render_unlock_modal(ctx, app, p);
+    }
+    if app.settings_open {
+        render_settings_modal(ctx, app, p);
+    }
+    render_toast(ctx, app, p);
+}
+
+fn modal_frame(p: &Palette) -> egui::Frame {
+    egui::Frame::new()
+        .fill(p.window_bg)
+        .stroke(Stroke::new(1.0_f32, p.border_ctrl))
+        .corner_radius(theme::SURFACE_RADIUS)
+        .inner_margin(Margin::same(16))
+        .shadow(egui::Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 0,
+            color: Color32::from_black_alpha(120),
+        })
+}
+
+fn modal_header(ui: &mut Ui, title: &str, p: &Palette) -> bool {
+    let mut close = false;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(title).size(15.5).strong().color(p.text_primary));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let btn = egui::Button::new(theme::icon_text(ui, icon::CLOSE, "✕", 11.5, p.text_weak))
+                .fill(Color32::TRANSPARENT)
+                .stroke(Stroke::NONE);
+            if ui.add(btn).clicked() {
+                close = true;
+            }
+        });
+    });
+    close
+}
+
+// ============================================================================
+// 1. Compress / Create Archive Modal
+// ============================================================================
+
+fn render_compress_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
+    let mut start_compress = false;
+    let max_threads = num_threads().max(1);
+
+    let modal = egui::Modal::new(Id::new("compress_modal"))
+        .frame(modal_frame(p))
+        .show(ctx, |ui| {
+            ui.set_width(485.0);
+            ui.spacing_mut().item_spacing.y = 10.0;
+
+            if modal_header(ui, "Compress / Create Archive", p) {
+                app.compress_modal.open = false;
+            }
+
+            // Selected input files summary + Add Files button
+            egui::Frame::new()
+                .fill(p.faint_bg)
+                .stroke(Stroke::new(1.0_f32, p.border_surf))
+                .corner_radius(theme::CONTROL_RADIUS)
+                .inner_margin(Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let summary = if app.compress_modal.inputs.is_empty() {
+                            "No files selected yet — pick files or a folder:".to_owned()
+                        } else if app.compress_modal.inputs.len() == 1 {
+                            format!("Source: {}", app.compress_modal.inputs[0].display())
+                        } else {
+                            format!("Source: {} items selected", app.compress_modal.inputs.len())
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(summary).size(12.0).color(p.text_secondary),
+                            )
+                            .truncate(),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.small_button("+ Folder").clicked()
+                                && let Some(dir) = rfd::FileDialog::new().pick_folder()
+                            {
+                                app.compress_modal.inputs.push(dir);
+                            }
+                            if ui.small_button("+ Files").clicked()
+                                && let Some(files) = rfd::FileDialog::new().pick_files()
+                            {
+                                app.compress_modal.inputs.extend(files);
+                            }
+                        });
+                    });
+                });
+
+            egui::Grid::new("compress_form_grid")
+                .num_columns(2)
+                .spacing([12.0, 9.0])
+                .min_col_width(115.0)
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Archive Name").color(p.text_secondary));
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [275.0, 28.0],
+                            egui::TextEdit::singleline(&mut app.compress_modal.archive_name),
+                        );
+                        if ui.button("Folder…").clicked()
+                            && let Some(dir) = rfd::FileDialog::new()
+                                .set_directory(&app.compress_modal.dest_dir)
+                                .pick_folder()
+                        {
+                            app.compress_modal.dest_dir = dir;
+                        }
+                    });
+                    ui.end_row();
+
+                    ui.label(RichText::new("Format").color(p.text_secondary));
+                    let prev_fmt = app.compress_modal.format;
+                    egui::ComboBox::from_id_salt("comp_format_combo")
+                        .width(345.0)
+                        .selected_text(app.compress_modal.format.display_name())
+                        .show_ui(ui, |ui| {
+                            for fmt in ArchiveFormat::ALL {
+                                ui.selectable_value(
+                                    &mut app.compress_modal.format,
+                                    fmt,
+                                    fmt.display_name(),
+                                );
+                            }
+                        });
+                    if app.compress_modal.format != prev_fmt {
+                        update_archive_extension(
+                            &mut app.compress_modal.archive_name,
+                            app.compress_modal.format,
+                        );
+                        app.compress_modal.encrypt_filenames =
+                            app.compress_modal.format.supports_filename_encryption();
+                    }
+                    ui.end_row();
+
+                    ui.label(RichText::new("Compression").color(p.text_secondary));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().slider_width = 265.0;
+                        ui.add(
+                            egui::Slider::new(&mut app.compress_modal.level_idx, 0..=4)
+                                .show_value(false),
+                        );
+                        let lvl = CompressionLevel::ALL
+                            .get(app.compress_modal.level_idx)
+                            .copied()
+                            .unwrap_or_default();
+                        ui.label(RichText::new(lvl.label()).strong().color(p.text_primary));
+                    });
+                    ui.end_row();
+
+                    ui.label(RichText::new("CPU Threads").color(p.text_secondary));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().slider_width = 265.0;
+                        ui.add(
+                            egui::Slider::new(&mut app.compress_modal.threads, 1..=max_threads)
+                                .show_value(false),
+                        );
+                        ui.label(
+                            RichText::new(format!("{} threads", app.compress_modal.threads))
+                                .strong()
+                                .color(p.text_primary),
+                        );
+                    });
+                    ui.end_row();
+
+                    ui.label(RichText::new("Split Volumes").color(p.text_secondary));
+                    let split_labels = [
+                        "Single file (no split)",
+                        "100 MiB parts (.001, .002…)",
+                        "700 MiB parts (CD)",
+                        "4 GiB parts (FAT32)",
+                    ];
+                    egui::ComboBox::from_id_salt("comp_split_combo")
+                        .width(345.0)
+                        .selected_text(split_labels[app.compress_modal.split_choice])
+                        .show_ui(ui, |ui| {
+                            for (idx, lbl) in split_labels.iter().enumerate() {
+                                ui.selectable_value(&mut app.compress_modal.split_choice, idx, *lbl);
+                            }
+                        });
+                    ui.end_row();
+                });
+
+            // AES-256 Encryption Box matching `.enc-box` in `mockup/zipcat-mockup.html`
+            let fmt = app.compress_modal.format;
+            egui::Frame::new()
+                .fill(p.faint_bg)
+                .stroke(Stroke::new(1.0_f32, p.border_surf))
+                .corner_radius(theme::SURFACE_RADIUS)
+                .inner_margin(Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 7.0;
+
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("AES-256 Encryption")
+                                .size(12.5)
+                                .strong()
+                                .color(p.text_primary),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let (hint, col) = if fmt.supports_filename_encryption() {
+                                ("Supports encrypted content + filenames", GREEN)
+                            } else if fmt.supports_encryption() {
+                                ("ZIP encrypts file data only (use .7z for filenames)", WARN)
+                            } else {
+                                ("Switch to .7z or .zip to enable AES-256", WARN)
+                            };
+                            ui.label(RichText::new(hint).size(11.0).color(col));
+                        });
+                    });
+
+                    ui.add_enabled_ui(fmt.supports_encryption(), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add_sized(
+                                [ui.available_width() - 62.0, 28.0],
+                                egui::TextEdit::singleline(&mut app.compress_modal.password)
+                                    .password(!app.compress_modal.show_password)
+                                    .hint_text(
+                                        "Passphrase (optional — leave blank for unencrypted)…",
+                                    ),
+                            );
+                            let toggle_lbl = if app.compress_modal.show_password {
+                                "Hide"
+                            } else {
+                                "Show"
+                            };
+                            if ui.button(toggle_lbl).clicked() {
+                                app.compress_modal.show_password =
+                                    !app.compress_modal.show_password;
+                            }
+                        });
+
+                        ui.add_enabled(
+                            fmt.supports_filename_encryption(),
+                            egui::Checkbox::new(
+                                &mut app.compress_modal.encrypt_filenames,
+                                "Encrypt file names (headers) — hides file list without password",
+                            ),
+                        );
+                    });
+                });
+
+            ui.separator();
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme::primary_button(ui, true, Some(icon::ARCHIVE), "Create Archive").clicked()
+                {
+                    start_compress = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    app.compress_modal.open = false;
+                }
+            });
+        });
+
+    if modal.should_close() {
+        app.compress_modal.open = false;
+    }
+    if start_compress {
+        app.spawn_compress_job();
+    }
+}
+
+fn update_archive_extension(name: &mut String, fmt: ArchiveFormat) {
+    let base = name
+        .trim_end_matches(".tar.zst")
+        .trim_end_matches(".tar.gz")
+        .trim_end_matches(".tzst")
+        .trim_end_matches(".tgz")
+        .trim_end_matches(".7z")
+        .trim_end_matches(".zip")
+        .trim_end_matches(".tar")
+        .to_owned();
+    let stem = if base.is_empty() { "archive" } else { &base };
+    *name = format!("{stem}.{}", fmt.extension());
+}
+
+// ============================================================================
+// 2. Extract Archive Modal
+// ============================================================================
+
+fn render_extract_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
+    let mut start_extract = false;
+
+    let modal = egui::Modal::new(Id::new("extract_modal"))
+        .frame(modal_frame(p))
+        .show(ctx, |ui| {
+            ui.set_width(485.0);
+            ui.spacing_mut().item_spacing.y = 10.0;
+
+            if modal_header(ui, "Extract Archive", p) {
+                app.extract_modal.open = false;
+            }
+
+            egui::Grid::new("extract_form_grid")
+                .num_columns(2)
+                .spacing([12.0, 9.0])
+                .min_col_width(105.0)
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Destination").color(p.text_secondary));
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [280.0, 28.0],
+                            egui::TextEdit::singleline(&mut app.extract_modal.dest_dir),
+                        );
+                        if ui.button("Browse…").clicked()
+                            && let Some(dir) = rfd::FileDialog::new().pick_folder()
+                        {
+                            app.extract_modal.dest_dir = dir.display().to_string();
+                        }
+                    });
+                    ui.end_row();
+
+                    ui.label(RichText::new("Overwrite").color(p.text_secondary));
+                    egui::ComboBox::from_id_salt("ext_overwrite_combo")
+                        .width(355.0)
+                        .selected_text(app.extract_modal.overwrite.label())
+                        .show_ui(ui, |ui| {
+                            for mode in OverwriteMode::ALL {
+                                ui.selectable_value(
+                                    &mut app.extract_modal.overwrite,
+                                    mode,
+                                    mode.label(),
+                                );
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label(RichText::new("Passphrase").color(p.text_secondary));
+                    ui.add_sized(
+                        [355.0, 28.0],
+                        egui::TextEdit::singleline(&mut app.extract_modal.password)
+                            .password(true)
+                            .hint_text("Required only if archive is encrypted"),
+                    );
+                    ui.end_row();
+                });
+
+            egui::Frame::new()
+                .fill(p.faint_bg)
+                .stroke(Stroke::new(1.0_f32, p.border_surf))
+                .corner_radius(theme::SURFACE_RADIUS)
+                .inner_margin(Margin::symmetric(12, 9))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 6.0;
+
+                    if !app.extract_modal.selected_paths.is_empty() {
+                        ui.checkbox(
+                            &mut app.extract_modal.selected_only,
+                            format!(
+                                "Extract only checked items ({} selected)",
+                                app.extract_modal.selected_paths.len()
+                            ),
+                        );
+                    }
+                    ui.checkbox(
+                        &mut app.extract_modal.open_folder_after,
+                        "Open destination folder after extraction",
+                    );
+                    ui.checkbox(
+                        &mut app.extract_modal.preserve_motw,
+                        "Preserve Windows Mark-of-the-Web (Zone.Identifier)",
+                    );
+                });
+
+            ui.separator();
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme::primary_button(ui, true, Some(icon::EXTRACT), "Extract").clicked() {
+                    start_extract = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    app.extract_modal.open = false;
+                }
+            });
+        });
+
+    if modal.should_close() {
+        app.extract_modal.open = false;
+    }
+    if start_extract {
+        app.spawn_extract_job();
+    }
+}
+
+// ============================================================================
+// 3. Archive Encryption Settings Modal
+// ============================================================================
+
+fn render_encrypt_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
+    let mut apply_clicked = false;
+
+    let modal = egui::Modal::new(Id::new("encrypt_modal"))
+        .frame(modal_frame(p))
+        .show(ctx, |ui| {
+            ui.set_width(465.0);
+            ui.spacing_mut().item_spacing.y = 10.0;
+
+            if modal_header(ui, "Archive Encryption Settings", p) {
+                app.encrypt_modal.open = false;
+            }
+
+            egui::Frame::new()
+                .fill(p.faint_bg)
+                .stroke(Stroke::new(1.0_f32, p.border_surf))
+                .corner_radius(theme::SURFACE_RADIUS)
+                .inner_margin(Margin::symmetric(12, 9))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(
+                            "Protect both file data and directory filenames with AES-256. Without the passphrase, even the list of files inside this archive cannot be read.",
+                        )
+                        .size(12.2)
+                        .color(p.text_secondary),
+                    );
+                });
+
+            egui::Grid::new("encrypt_form_grid")
+                .num_columns(2)
+                .spacing([12.0, 9.0])
+                .min_col_width(115.0)
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Cipher").color(p.text_secondary));
+                    let cipher_lbl = if app.encrypt_modal.use_7z_format {
+                        "AES-256-CBC + SHA-256 KDF (7-Zip Standard)"
+                    } else {
+                        "WinZip AES-256 (ZIP Compatible)"
+                    };
+                    egui::ComboBox::from_id_salt("enc_cipher_combo")
+                        .width(315.0)
+                        .selected_text(cipher_lbl)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut app.encrypt_modal.use_7z_format,
+                                true,
+                                "AES-256-CBC + SHA-256 KDF (7-Zip Standard)",
+                            );
+                            ui.selectable_value(
+                                &mut app.encrypt_modal.use_7z_format,
+                                false,
+                                "WinZip AES-256 (ZIP Compatible)",
+                            );
+                        });
+                    ui.end_row();
+
+                    ui.label(RichText::new("New Passphrase").color(p.text_secondary));
+                    ui.add_sized(
+                        [315.0, 28.0],
+                        egui::TextEdit::singleline(&mut app.encrypt_modal.new_password)
+                            .password(true)
+                            .hint_text("Enter strong passphrase…"),
+                    );
+                    ui.end_row();
+
+                    ui.label(RichText::new("Confirm").color(p.text_secondary));
+                    ui.add_sized(
+                        [315.0, 28.0],
+                        egui::TextEdit::singleline(&mut app.encrypt_modal.confirm_password)
+                            .password(true)
+                            .hint_text("Re-enter passphrase…"),
+                    );
+                    ui.end_row();
+                });
+
+            if !app.encrypt_modal.use_7z_format {
+                app.encrypt_modal.encrypt_filenames = false;
+            }
+            ui.add_enabled(
+                app.encrypt_modal.use_7z_format,
+                egui::Checkbox::new(
+                    &mut app.encrypt_modal.encrypt_filenames,
+                    "Encrypt filenames & directory headers",
+                ),
+            );
+
+            if let Some(err) = &app.encrypt_modal.error {
+                ui.label(RichText::new(err).size(12.0).color(theme::BAD));
+            }
+
+            ui.separator();
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme::primary_button(ui, true, Some(icon::LOCK), "Apply Encryption").clicked()
+                {
+                    apply_clicked = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    app.encrypt_modal.open = false;
+                }
+            });
+        });
+
+    if modal.should_close() {
+        app.encrypt_modal.open = false;
+    }
+    if apply_clicked {
+        app.spawn_reencrypt_job();
+    }
+}
+
+// ============================================================================
+// 4. Unlock Encrypted Archive Modal
+// ============================================================================
+
+fn render_unlock_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
+    let mut submit = false;
+    let mut cancel = false;
+
+    let modal = egui::Modal::new(Id::new("unlock_modal"))
+        .frame(modal_frame(p))
+        .show(ctx, |ui| {
+            let Some(state) = &mut app.unlock_modal else {
+                return;
+            };
+            ui.set_width(410.0);
+            ui.spacing_mut().item_spacing.y = 10.0;
+
+            if modal_header(ui, "Unlock Encrypted Archive", p) {
+                cancel = true;
+            }
+
+            let file_name = state
+                .archive_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| state.archive_path.display().to_string());
+            ui.label(
+                RichText::new(format!(
+                    "\"{file_name}\" has encrypted headers. Enter its passphrase to view or extract its contents:"
+                ))
+                .size(12.3)
+                .color(p.text_secondary),
+            );
+
+            let edit = ui.add_sized(
+                [ui.available_width(), 30.0],
+                egui::TextEdit::singleline(&mut state.password)
+                    .password(true)
+                    .hint_text("Passphrase…"),
+            );
+            if state.focus_input {
+                edit.request_focus();
+                state.focus_input = false;
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !state.password.is_empty() {
+                submit = true;
+            }
+
+            if let Some(err) = &state.error {
+                ui.label(RichText::new(err).size(12.0).color(theme::BAD));
+            }
+
+            ui.separator();
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme::primary_button(ui, true, Some(icon::UNLOCK), "Unlock").clicked() {
+                    submit = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        });
+
+    if cancel || modal.should_close() {
+        app.unlock_modal = None;
+        return;
+    }
+
+    if submit && let Some(state) = app.unlock_modal.take() {
+        let pw = Passphrase::new(state.password.clone());
+        match zipcat_core::archive::list_archive(&state.archive_path, Some(&pw)) {
+            Ok(_) => match state.follow_up {
+                UnlockFollowUp::BrowseArchive { pane_is_secondary } => {
+                    app.try_enter_archive(state.archive_path, Some(pw), pane_is_secondary);
+                }
+                UnlockFollowUp::OpenExtractModal => {
+                    let is_sec = app.prefs.dual_pane && app.secondary_focused;
+                    app.try_enter_archive(state.archive_path, Some(pw), is_sec);
+                    app.open_extract_dialog();
+                }
+                UnlockFollowUp::RunTest => {
+                    app.spawn_test_job(state.archive_path, Some(pw));
+                }
+            },
+            Err(_) => {
+                app.unlock_modal = Some(crate::state::UnlockModalState {
+                    archive_path: state.archive_path,
+                    password: String::new(),
+                    error: Some("Incorrect passphrase — unable to decrypt archive headers.".into()),
+                    follow_up: state.follow_up,
+                    focus_input: true,
+                });
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 5. Settings Modal (Exact match to `mockup/zipcat-mockup.html`)
+// ============================================================================
+
+fn render_settings_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
+    let max_threads = num_threads().max(1);
+    let mut check_updates = false;
+
+    let modal = egui::Modal::new(Id::new("settings_modal"))
+        .frame(modal_frame(p))
+        .show(ctx, |ui| {
+            ui.set_width(470.0);
+            ui.spacing_mut().item_spacing.y = 10.0;
+
+            if modal_header(ui, "ZipCat Settings", p) {
+                app.settings_open = false;
+            }
+
+            // Row 1: Theme
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("Theme").size(13.0).strong().color(p.text_primary));
+                    ui.label(
+                        RichText::new("Choose Light, Dark, or True-Black OLED appearance.")
+                            .size(11.5)
+                            .color(p.text_weak),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    egui::Frame::new()
+                        .fill(p.extreme_bg)
+                        .stroke(Stroke::new(1.0_f32, p.border_surf))
+                        .corner_radius(theme::CONTROL_RADIUS)
+                        .inner_margin(Margin::same(2))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            for mode in [
+                                theme::AppTheme::Oled,
+                                theme::AppTheme::Dark,
+                                theme::AppTheme::Light,
+                            ] {
+                                if theme::segmented_option(
+                                    ui,
+                                    app.prefs.theme == mode,
+                                    mode.label(),
+                                    p,
+                                )
+                                .clicked()
+                                {
+                                    app.prefs.theme = mode;
+                                    app.prefs.theme.apply(ctx);
+                                    app.prefs.save();
+                                }
+                            }
+                        });
+                });
+            });
+            ui.separator();
+
+            // Row 2: Row & Column Separators
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Row Separators")
+                            .size(13.0)
+                            .strong()
+                            .color(p.text_primary),
+                    );
+                    ui.label(
+                        RichText::new("Display subtle horizontal dividers inside the file table.")
+                            .size(11.5)
+                            .color(p.text_weak),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::toggle_switch(ui, &mut app.prefs.show_grid_lines, p).changed() {
+                        app.prefs.save();
+                    }
+                });
+            });
+            ui.separator();
+
+            // Row 3: Default Thread Count
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Default Thread Count")
+                            .size(13.0)
+                            .strong()
+                            .color(p.text_primary),
+                    );
+                    ui.label(
+                        RichText::new("Worker threads used for compression and extraction.")
+                            .size(11.5)
+                            .color(p.text_weak),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    egui::ComboBox::from_id_salt("settings_threads_combo")
+                        .width(140.0)
+                        .selected_text(format!("{} threads", app.prefs.default_threads))
+                        .show_ui(ui, |ui| {
+                            let mut options = vec![1, 2, 4, 8, 12, 16, 24, 32, max_threads];
+                            options.retain(|&n| n <= max_threads);
+                            options.sort_unstable();
+                            options.dedup();
+                            for n in options.into_iter().rev() {
+                                let label = if n == max_threads {
+                                    format!("Auto ({n} threads)")
+                                } else {
+                                    format!("{n} threads")
+                                };
+                                if ui
+                                    .selectable_value(&mut app.prefs.default_threads, n, label)
+                                    .changed()
+                                {
+                                    app.prefs.save();
+                                }
+                            }
+                        });
+                });
+            });
+            ui.separator();
+
+            // Row 4: Preserve Mark-of-the-Web
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Propagate Mark-of-the-Web (Zone.Identifier)")
+                            .size(13.0)
+                            .strong()
+                            .color(p.text_primary),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Tag extracted files when an archive came from the internet.",
+                        )
+                        .size(11.5)
+                        .color(p.text_weak),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::toggle_switch(ui, &mut app.prefs.preserve_motw, p).changed() {
+                        app.prefs.save();
+                    }
+                });
+            });
+            ui.separator();
+
+            // Row 5: Version & Auto-Updater
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "ZipCat v{} ({RELEASE_CHANNEL}) · Auto-updates enabled",
+                        env!("CARGO_PKG_VERSION")
+                    ))
+                    .size(11.8)
+                    .color(p.text_weak),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::primary_button(ui, true, None, "Done").clicked() {
+                        app.settings_open = false;
+                    }
+                    if ui.button("Check for Updates").clicked() {
+                        check_updates = true;
+                    }
+                });
+            });
+        });
+
+    if modal.should_close() {
+        app.settings_open = false;
+    }
+    if check_updates {
+        app.trigger_manual_update_check();
+    }
+}
+
+// ============================================================================
+// Floating Bottom-Right Toast Notification
+// ============================================================================
+
+fn render_toast(ctx: &egui::Context, app: &ZipCatApp, p: &Palette) {
+    let Some(toast) = &app.toast else {
+        return;
+    };
+    let screen = ctx.screen_rect();
+    egui::Area::new(Id::new("zipcat_toast_overlay"))
+        .order(Order::Tooltip)
+        .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -36.0))
+        .constrain_to(screen)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(p.window_bg)
+                .stroke(Stroke::new(1.0_f32, ACCENT))
+                .corner_radius(theme::SURFACE_RADIUS)
+                .inner_margin(Margin::symmetric(14, 9))
+                .shadow(egui::Shadow {
+                    offset: [0, 6],
+                    blur: 18,
+                    spread: 0,
+                    color: Color32::from_black_alpha(110),
+                })
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(&toast.message)
+                            .size(12.5)
+                            .color(p.text_primary),
+                    );
+                });
+        });
+}

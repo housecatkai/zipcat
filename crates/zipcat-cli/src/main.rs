@@ -55,6 +55,9 @@ enum Command {
         level: LevelArg,
         #[arg(short, long)]
         threads: Option<usize>,
+        /// Optional split volume size in MiB (creates .001, .002, …)
+        #[arg(long)]
+        split_mib: Option<u64>,
     },
     /// Test archive integrity without writing to disk
     #[command(alias = "t")]
@@ -130,6 +133,7 @@ fn main() -> Result<()> {
             encrypt_names,
             level,
             threads,
+            split_mib,
         } => {
             let format = ArchiveFormat::from_path(&archive).ok_or_else(|| {
                 anyhow::anyhow!("unsupported archive extension: {}", archive.display())
@@ -148,6 +152,7 @@ fn main() -> Result<()> {
                     passphrase: password.map(Passphrase::new),
                     encrypt_filenames: encrypt_names,
                 },
+                split_volume_bytes: split_mib.map(|m| m * 1024 * 1024),
             };
             let count = create_archive(&archive, &inputs, &opts)?;
             println!(
