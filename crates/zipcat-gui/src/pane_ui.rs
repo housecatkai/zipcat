@@ -8,12 +8,13 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Id, Layout, Margin, Pos2, Rect, RichText, Sense,
-    Stroke, Ui, Vec2,
+    Stroke, TextureHandle, TextureOptions, Ui, Vec2,
 };
 use egui_extras::{Column, TableBuilder};
 use zipcat_core::ArchiveFormat;
 use zipcat_core::fs_nav::format_bytes;
 
+use crate::logo;
 use crate::state::{
     ExplorerPane, HistoryEntry, PaneLocation, SortCol, ZipCatApp, reveal_in_explorer,
 };
@@ -54,6 +55,11 @@ pub fn render_workspace(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
 
+            // 0. One-Click Default Archive Handler Prompt Banner (shown until set or dismissed)
+            if !app.is_default_handler && !app.prefs.dismissed_default_app_prompt {
+                render_default_handler_prompt(ui, app, p);
+            }
+
             // 1. Archive Info Strip — shown only when the active pane is inside an archive
             //    so local folder browsing stays ultra-clean without duplicate path headers.
             if app.active_pane().is_in_archive() {
@@ -65,7 +71,7 @@ pub fn render_workspace(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
 
             // 3. Single-Pane or Dual-Pane File & Archive Explorer
             let avail_h = ui.available_height().max(120.0);
-            let show_grid = app.prefs.show_grid_lines;
+            let show_grid = false;
             let filter = app.filter.trim().to_ascii_lowercase();
 
             if app.prefs.dual_pane {
@@ -162,6 +168,78 @@ pub fn render_workspace(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                 }
             }
         });
+}
+
+fn render_default_handler_prompt(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
+    let mut set_default = false;
+    let mut dismiss = false;
+
+    egui::Frame::new()
+        .fill(p.window_bg)
+        .stroke(Stroke::new(1.0_f32, ACCENT.gamma_multiply(0.65)))
+        .corner_radius(theme::SURFACE_RADIUS)
+        .inner_margin(Margin::symmetric(14, 9))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+
+                // Live preview of ZipCat's custom Zipped Folder filetype icon
+                let arch_ico_id = Id::new("zipcat-archive-filetype-tex");
+                let arch_tex = ui
+                    .data(|d| d.get_temp::<TextureHandle>(arch_ico_id))
+                    .unwrap_or_else(|| {
+                        let tex = ui.ctx().load_texture(
+                            "zipcat-archive-32",
+                            egui::ColorImage::from_rgba_unmultiplied(
+                                [32, 32],
+                                &logo::archive_rgba(32),
+                            ),
+                            TextureOptions::LINEAR,
+                        );
+                        ui.data_mut(|d| d.insert_temp(arch_ico_id, tex.clone()));
+                        tex
+                    });
+                ui.add(egui::Image::new(&arch_tex).fit_to_exact_size(Vec2::new(24.0, 24.0)));
+
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(
+                        RichText::new(
+                            "Set ZipCat as your default app for .7z, .zip, .tar, .tar.gz, and .tar.zst archives?",
+                        )
+                        .size(12.5)
+                        .strong()
+                        .color(p.text_primary),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Applies ZipCat's custom zipped-folder icon to all supported archives in Windows Explorer.",
+                        )
+                        .size(11.3)
+                        .color(p.text_weak),
+                    );
+                });
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if ui.button("Not now").clicked() {
+                        dismiss = true;
+                    }
+                    if theme::primary_button(ui, true, Some(icon::CHECK), "Set as Default")
+                        .clicked()
+                    {
+                        set_default = true;
+                    }
+                });
+            });
+        });
+
+    if set_default {
+        app.apply_default_archive_handler();
+    } else if dismiss {
+        app.dismiss_default_app_prompt();
+    }
 }
 
 fn render_archive_info_strip(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {

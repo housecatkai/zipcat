@@ -3,7 +3,7 @@
   Build after a release build of the workspace via scripts/build-release.ps1.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="ZipCat (Beta)"
+  <Package Name="ZipCat"
            Manufacturer="Housecat"
            Version="$(Version)"
            UpgradeCode="7A8C92F1-4B3D-4E6A-9C12-5D4F8E2A6B10"
@@ -23,7 +23,7 @@
         <Component Id="GuiExe">
           <File Id="ZipCatExe" Source="$(BinDir)\zipcat.exe" KeyPath="yes" />
 
-          <!-- ZipCat.Archive ProgID & OpenWithProgids for Windows Explorer -->
+          <!-- ZipCat.Archive ProgID (custom Zipped-Folder icon at index 1) & Default Apps Capabilities -->
           <RegistryValue Root="HKLM"
                          Key="Software\Classes\ZipCat.Archive"
                          Type="string"
@@ -31,7 +31,7 @@
           <RegistryValue Root="HKLM"
                          Key="Software\Classes\ZipCat.Archive\DefaultIcon"
                          Type="string"
-                         Value="&quot;[INSTALLFOLDER]zipcat.exe&quot;,0" />
+                         Value="&quot;[INSTALLFOLDER]zipcat.exe&quot;,1" />
           <RegistryValue Root="HKLM"
                          Key="Software\Classes\ZipCat.Archive\shell\open\command"
                          Type="string"
@@ -43,6 +43,18 @@
           <RegistryValue Root="HKLM" Key="Software\Classes\.tgz\OpenWithProgids" Name="ZipCat.Archive" Type="string" Value="" />
           <RegistryValue Root="HKLM" Key="Software\Classes\.zst\OpenWithProgids" Name="ZipCat.Archive" Type="string" Value="" />
           <RegistryValue Root="HKLM" Key="Software\Classes\.tzst\OpenWithProgids" Name="ZipCat.Archive" Type="string" Value="" />
+
+          <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities" Name="ApplicationName" Type="string" Value="ZipCat" />
+          <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities" Name="ApplicationDescription" Type="string" Value="Fast, multi-threaded Rust archive manager with AES-256 encryption." />
+          <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities" Name="ApplicationIcon" Type="string" Value="&quot;[INSTALLFOLDER]zipcat.exe&quot;,0" />
+          <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities\FileAssociations" Name=".7z" Type="string" Value="ZipCat.Archive" />
+          <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities\FileAssociations" Name=".zip" Type="string" Value="ZipCat.Archive" />
+          <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities\FileAssociations" Name=".tar" Type="string" Value="ZipCat.Archive" />
+          <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities\FileAssociations" Name=".gz" Type="string" Value="ZipCat.Archive" />
+          <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities\FileAssociations" Name=".tgz" Type="string" Value="ZipCat.Archive" />
+          <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities\FileAssociations" Name=".zst" Type="string" Value="ZipCat.Archive" />
+          <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities\FileAssociations" Name=".tzst" Type="string" Value="ZipCat.Archive" />
+          <RegistryValue Root="HKLM" Key="Software\RegisteredApplications" Name="ZipCat" Type="string" Value="Software\Housecat\ZipCat\Capabilities" />
         </Component>
 
         <!-- Native COM IContextMenu Windows Explorer Shell Extension -->

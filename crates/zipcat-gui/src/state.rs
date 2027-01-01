@@ -30,7 +30,7 @@ use zipcat_core::{ArchiveFormat, ArchiveSummary, CompressionLevel, OverwriteMode
 
 use crate::theme::AppTheme;
 
-const PREFS_SCHEMA_VERSION: u32 = 2;
+const PREFS_SCHEMA_VERSION: u32 = 3;
 
 /// User UI preferences persisted in `%LOCALAPPDATA%\ZipCat\preferences.json`.
 ///
@@ -40,12 +40,12 @@ const PREFS_SCHEMA_VERSION: u32 = 2;
 pub struct UserPreferences {
     pub schema_version: u32,
     pub theme: AppTheme,
-    pub show_grid_lines: bool,
     pub default_threads: usize,
     pub preserve_motw: bool,
     pub sidebar_collapsed: bool,
     pub show_inspector: bool,
     pub dual_pane: bool,
+    pub dismissed_default_app_prompt: bool,
 }
 
 impl Default for UserPreferences {
@@ -53,12 +53,12 @@ impl Default for UserPreferences {
         Self {
             schema_version: PREFS_SCHEMA_VERSION,
             theme: AppTheme::Dark,
-            show_grid_lines: false,
             default_threads: num_threads(),
             preserve_motw: true,
             sidebar_collapsed: true,
             show_inspector: false,
             dual_pane: false,
+            dismissed_default_app_prompt: false,
         }
     }
 }
@@ -84,12 +84,12 @@ impl UserPreferences {
             return Self::default();
         };
 
-        // Migrate older preferences (< v2): apply clean collapsed/hidden defaults and
-        // immediately rewrite `preferences.json` so any legacy `recent_archives` array is wiped.
-        if loaded.schema_version < PREFS_SCHEMA_VERSION {
-            loaded.schema_version = PREFS_SCHEMA_VERSION;
+        if loaded.schema_version < 2 {
             loaded.sidebar_collapsed = true;
             loaded.show_inspector = false;
+        }
+        if loaded.schema_version < PREFS_SCHEMA_VERSION {
+            loaded.schema_version = PREFS_SCHEMA_VERSION;
             loaded.save();
         }
         loaded
@@ -906,6 +906,7 @@ pub struct Toast {
 pub struct ZipCatApp {
     pub prefs: UserPreferences,
     pub shell_registered: bool,
+    pub is_default_handler: bool,
     pub tabs: Vec<ExplorerPane>,
     pub active_tab: usize,
     pub secondary_pane: ExplorerPane,
@@ -943,6 +944,7 @@ impl ZipCatApp {
         let mut app = Self {
             prefs,
             shell_registered: zipcat_sys::is_shell_extension_registered(),
+            is_default_handler: zipcat_sys::is_default_archive_handler(),
             tabs: vec![ExplorerPane::new_at_dir(start_dir)],
             active_tab: 0,
             secondary_pane: ExplorerPane::new_at_dir(secondary_dir),
@@ -1212,6 +1214,37 @@ impl ZipCatApp {
         });
     }
 
+    pub fn apply_default_archive_handler(&mut self) {
+        let Ok(exe_path) = std::env::current_exe() else {
+            self.show_toast("Unable to resolve current executable path");
+            return;
+        };
+        match zipcat_sys::set_default_archive_handler(&exe_path) {
+            Ok(res) => {
+                self.is_default_handler = true;
+                self.prefs.dismissed_default_app_prompt = true;
+                self.prefs.save();
+                if res.opened_system_default_apps {
+                    self.show_toast(
+                        "Registered ZipCat for all formats — confirm in Windows Default Apps for locked extensions",
+                    );
+                } else {
+                    self.show_toast(
+                        "ZipCat is now your default app for all supported archive formats",
+                    );
+                }
+            }
+            Err(e) => {
+                self.show_toast(format!("Failed to set default handler: {e}"));
+            }
+        }
+    }
+
+    pub fn dismiss_default_app_prompt(&mut self) {
+        self.prefs.dismissed_default_app_prompt = true;
+        self.prefs.save();
+    }
+
     pub fn toggle_shell_extension(&mut self, enable: bool) {
         let Ok(exe_path) = std::env::current_exe() else {
             self.show_toast("Unable to resolve current executable path");
@@ -1285,11 +1318,27 @@ impl ZipCatApp {
     }
 
     pub fn close_tab(&mut self, idx: usize) {
-        if self.tabs.len() <= 1 {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        if self.tabs.len() == 1 {
+            // If the sole tab is inside an archive, closing it steps cleanly out to its parent folder
+            if let PaneLocation::Archive { archive_path, .. } = &self.tabs[0].location
+                && let Some(parent) = archive_path.parent().map(Path::to_path_buf)
+            {
+                let arch_name = archive_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned());
+                self.tabs[0].navigate_local(parent, true);
+                self.tabs[0].focused = arch_name;
+                self.sync_inspector();
+            }
             return;
         }
         self.tabs.remove(idx);
-        if self.active_tab >= self.tabs.len() {
+        if idx < self.active_tab {
+            self.active_tab -= 1;
+        } else if self.active_tab >= self.tabs.len() {
             self.active_tab = self.tabs.len() - 1;
         }
         self.sync_inspector();

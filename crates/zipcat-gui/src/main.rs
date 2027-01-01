@@ -11,7 +11,7 @@ mod theme;
 use std::path::PathBuf;
 
 use eframe::egui;
-use zipcat_core::{ArchiveFormat, RELEASE_CHANNEL};
+use zipcat_core::ArchiveFormat;
 
 use crate::state::{PaneLocation, ZipCatApp, parse_launch_args};
 
@@ -23,10 +23,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
-            .with_title(format!(
-                "ZipCat v{} ({RELEASE_CHANNEL})",
-                env!("CARGO_PKG_VERSION")
-            ))
+            .with_title(format!("ZipCat v{}", env!("CARGO_PKG_VERSION")))
             .with_decorations(false)
             .with_inner_size(DEFAULT_WINDOW_SIZE)
             .with_min_inner_size(MIN_WINDOW_SIZE)

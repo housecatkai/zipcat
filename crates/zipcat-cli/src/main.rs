@@ -9,13 +9,13 @@ use zipcat_core::crypto::{EncryptOptions, Passphrase, hash_file};
 use zipcat_core::updater::{
     check_for_update, detect_install_mode, download_and_verify, launch_installer,
 };
-use zipcat_core::{ArchiveFormat, CompressionLevel, RELEASE_CHANNEL};
+use zipcat_core::{ArchiveFormat, CompressionLevel};
 
 #[derive(Parser)]
 #[command(
     name = "zc",
-    version = concat!(env!("CARGO_PKG_VERSION"), "-", "beta"),
-    about = "ZipCat (BETA) — Fast, multi-threaded Rust archive manager"
+    version,
+    about = "ZipCat — Fast, multi-threaded Rust archive manager"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -116,9 +116,8 @@ fn main() -> Result<()> {
             let pw = password.map(Passphrase::new);
             let summary = list_archive(&archive, pw.as_ref())?;
             println!(
-                "ZipCat v{} ({}) — {} ({} entries, {:.1}% ratio)",
+                "ZipCat v{} — {} ({} entries, {:.1}% ratio)",
                 env!("CARGO_PKG_VERSION"),
-                RELEASE_CHANNEL,
                 summary.format.display_name(),
                 summary.entries.len(),
                 summary.ratio_percent()
@@ -194,7 +193,7 @@ fn main() -> Result<()> {
             match check_for_update(env!("CARGO_PKG_VERSION"), mode)? {
                 None => {
                     println!(
-                        "ZipCat v{} ({RELEASE_CHANNEL}) is up to date.",
+                        "ZipCat v{} is up to date.",
                         env!("CARGO_PKG_VERSION")
                     );
                 }

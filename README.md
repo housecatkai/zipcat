@@ -2,14 +2,16 @@
   <img src="assets/logo.svg" width="112" height="112" alt="ZipCat logo">
 </p>
 
-<h1 align="center">ZipCat <sup>BETA</sup></h1>
+<h1 align="center">ZipCat</h1>
 
 <p align="center">
   <strong>Fast, lightweight, multi-threaded Windows archive manager written entirely in Rust.</strong><br>
   <em>Archiving, extraction, and AES-256 content + filename encryption — with a modern Obsidian &amp; Orange UI.</em>
 </p>
 
-> **Status: v0.1.3 (BETA)** — Active development. 7-Zip-style File & Archive Explorer GUI (`zipcat`), native Windows Explorer Shell Extension (`zipcat_shell.dll`), CLI (`zc`), and silent auto-updater are live.
+<p align="center">
+  <a href="https://github.com/housecatkai/zipcat/releases/latest"><strong>Download Latest Release (v1.0.0)</strong></a>
+</p>
 
 ---
 
@@ -20,7 +22,7 @@
 - **Multi-Threaded Engine**: Powered by `rayon` and parallel codecs so compression, extraction, and verification saturate modern CPUs without freezing the UI.
 - **Content & Filename Encryption**: AES-256 encryption with **7z encrypted headers** (hiding filenames and folder structure without the passphrase), WinZip AES-256 for `.zip`, zeroized secret buffers, and automatic **ZipSlip** path-traversal protection.
 - **Obsidian & Orange UI**: Dark (default), True-Black OLED, and Light themes with native Windows `Segoe UI` typography, resizable dynamically adapting columns, collapsed-by-default rail, and zero accessed-file history logging.
-- **Windows Explorer Context Menu (`zipcat_shell.dll`)**: Native Rust COM shell extension adding **Extract**, **Add / Compress**, **Encrypt (AES-256)**, and **Test Integrity** right inside Windows Explorer.
+- **Windows Explorer Context Menu & Custom Filetype Icons**: Native Rust COM shell extension (`zipcat_shell.dll`) adding **Extract**, **Add / Compress**, **Encrypt (AES-256)**, and **Test Integrity** right inside Windows Explorer, plus one-click Default App association with a bespoke **Zipped Folder** archive filetype icon.
 - **Silent Auto-Updater**: Automatically checks GitHub Releases on launch, verifies SHA-256 checksums, and upgrades seamlessly (supporting both MSI and Portable ZIP installations).
 
 ---

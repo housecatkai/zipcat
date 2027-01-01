@@ -9,8 +9,9 @@
 use eframe::egui::{self, Align, Color32, Id, Layout, Margin, Order, RichText, Stroke, Ui, Vec2};
 use zipcat_core::archive::num_threads;
 use zipcat_core::crypto::Passphrase;
-use zipcat_core::{ArchiveFormat, CompressionLevel, OverwriteMode, RELEASE_CHANNEL};
+use zipcat_core::{ArchiveFormat, CompressionLevel, OverwriteMode};
 
+use crate::logo;
 use crate::state::{UnlockFollowUp, ZipCatApp};
 use crate::theme::{self, ACCENT, GREEN, Palette, WARN, icon};
 
@@ -691,27 +692,61 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
             });
             ui.separator();
 
-            // Row 2: Row & Column Separators
+            // Row 2: Default Archive Handler (One-Click Association + Zipped Folder Icon)
+            let mut apply_defaults = false;
             ui.horizontal(|ui| {
+                let arch_ico_id = Id::new("zipcat-archive-filetype-tex");
+                let arch_tex = ui
+                    .data(|d| d.get_temp::<egui::TextureHandle>(arch_ico_id))
+                    .unwrap_or_else(|| {
+                        let tex = ui.ctx().load_texture(
+                            "zipcat-archive-32",
+                            egui::ColorImage::from_rgba_unmultiplied(
+                                [32, 32],
+                                &logo::archive_rgba(32),
+                            ),
+                            egui::TextureOptions::LINEAR,
+                        );
+                        ui.data_mut(|d| d.insert_temp(arch_ico_id, tex.clone()));
+                        tex
+                    });
+                ui.add(egui::Image::new(&arch_tex).fit_to_exact_size(Vec2::new(22.0, 22.0)));
+                ui.add_space(4.0);
                 ui.vertical(|ui| {
                     ui.label(
-                        RichText::new("Row Separators")
+                        RichText::new("Default Archive Handler")
                             .size(13.0)
                             .strong()
                             .color(p.text_primary),
                     );
                     ui.label(
-                        RichText::new("Display subtle horizontal dividers inside the file table.")
-                            .size(11.5)
-                            .color(p.text_weak),
+                        RichText::new(
+                            "Associate .7z, .zip, .tar, .tar.gz, and .tar.zst with ZipCat's zipped-folder icon.",
+                        )
+                        .size(11.5)
+                        .color(p.text_weak),
                     );
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::toggle_switch(ui, &mut app.prefs.show_grid_lines, p).changed() {
-                        app.prefs.save();
+                    let btn_label = if app.is_default_handler {
+                        "Re-apply Defaults"
+                    } else {
+                        "Set as Default"
+                    };
+                    if app.is_default_handler {
+                        if ui.button(btn_label).clicked() {
+                            apply_defaults = true;
+                        }
+                    } else if theme::primary_button(ui, true, Some(icon::CHECK), btn_label)
+                        .clicked()
+                    {
+                        apply_defaults = true;
                     }
                 });
             });
+            if apply_defaults {
+                app.apply_default_archive_handler();
+            }
             ui.separator();
 
             // Row 3: Default Thread Count
@@ -811,11 +846,11 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
             }
             ui.separator();
 
-            // Row 5: Version & Auto-Updater
+            // Row 6: Version & Auto-Updater
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!(
-                        "ZipCat v{} ({RELEASE_CHANNEL}) · Auto-updates enabled",
+                        "ZipCat v{} · Auto-updates enabled",
                         env!("CARGO_PKG_VERSION")
                     ))
                     .size(11.8)

@@ -1,7 +1,7 @@
-//! Procedural anti-aliased SDF renderer for the ZipCat logo:
-//! a geometric white housecat with pointed orange inner ears, emerald eyes,
-//! a dashed green-to-orange zipper track arc, and an orange zipper-pull nose
-//! on a deep indigo rounded tile.
+//! Procedural anti-aliased SDF renderers for ZipCat's two product icons:
+//! 1. `rgba(size)` / `ico()` — Main **ZipCat** application icon (cat + zipper arc).
+//! 2. `archive_rgba(size)` / `archive_ico()` — Custom **Zipped Folder** filetype icon
+//!    displayed in Windows Explorer whenever ZipCat is the default archive handler.
 
 use std::f32::consts::PI;
 
@@ -9,6 +9,7 @@ const BG_TOP: [f32; 3] = [0x29 as f32 / 255.0, 0x2e as f32 / 255.0, 0x45 as f32 
 const BG_BOTTOM: [f32; 3] = [0x14 as f32 / 255.0, 0x17 as f32 / 255.0, 0x26 as f32 / 255.0];
 const CAT_FILL: [f32; 3] = [0xf2 as f32 / 255.0, 0xf5 as f32 / 255.0, 0xfa as f32 / 255.0];
 const ORANGE: [f32; 3] = [0xf9 as f32 / 255.0, 0x73 as f32 / 255.0, 0x16 as f32 / 255.0];
+const ORANGE_DEEP: [f32; 3] = [0xb8 as f32 / 255.0, 0x4d as f32 / 255.0, 0x11 as f32 / 255.0];
 const EYE_GREEN: [f32; 3] = [0x4f as f32 / 255.0, 0xc7 as f32 / 255.0, 0x78 as f32 / 255.0];
 const PUPIL_DARK: [f32; 3] = [0x14 as f32 / 255.0, 0x17 as f32 / 255.0, 0x26 as f32 / 255.0];
 
@@ -95,7 +96,7 @@ fn lower_arc_position(dx: f32, dy: f32) -> Option<f32> {
     (along <= ARC_SPAN_DEG).then_some(along / ARC_SPAN_DEG)
 }
 
-/// Unpremultiplied RGBA buffer of the ZipCat icon at `size` x `size` pixels.
+/// Unpremultiplied RGBA buffer of the main ZipCat application icon at `size` x `size`.
 pub fn rgba(size: u32) -> Vec<u8> {
     let px = 1.0 / size as f32;
     let mut out = Vec::with_capacity((size * size * 4) as usize);
@@ -108,7 +109,6 @@ pub fn rgba(size: u32) -> Vec<u8> {
             let tile = cover(rounded_rect(x, y, 0.5, 0.5, 0.5, 0.5, 0.219), px);
             let mut color = mix(BG_TOP, BG_BOTTOM, y);
 
-            // Dashed zipper track arc underneath chin (7 teeth)
             let (adx, ady) = (x - ARC_CENTER.0, y - ARC_CENTER.1);
             if let Some(t) = lower_arc_position(adx, ady) {
                 let teeth = 7.0;
@@ -123,7 +123,6 @@ pub fn rgba(size: u32) -> Vec<u8> {
                     }
                 }
             } else {
-                // End caps of the arc
                 for end_t in [0.0_f32, 1.0_f32] {
                     let a = (ARC_START_DEG + ARC_SPAN_DEG * end_t) * PI / 180.0;
                     let cx = ARC_CENTER.0 + a.cos() * ARC_RADIUS;
@@ -137,17 +136,14 @@ pub fn rgba(size: u32) -> Vec<u8> {
                 }
             }
 
-            // Cat head & pointed ears
             let head = ellipse(x, y, HEAD_CENTER, HEAD_RX, HEAD_RY);
             let ears = triangle(x, y, LEFT_EAR).min(triangle(x, y, RIGHT_EAR)) - 0.017;
             color = mix(color, CAT_FILL, cover(head.min(ears), px));
 
-            // Orange inner ears
             let inner =
                 triangle(x, y, LEFT_INNER_EAR).min(triangle(x, y, RIGHT_INNER_EAR)) - 0.008;
             color = mix(color, ORANGE, cover(inner, px));
 
-            // Emerald eyes + slit pupils
             let le = ((x - LEFT_EYE.0).powi(2) + (y - LEFT_EYE.1).powi(2)).sqrt() - EYE_R;
             let re = ((x - RIGHT_EYE.0).powi(2) + (y - RIGHT_EYE.1).powi(2)).sqrt() - EYE_R;
             color = mix(color, EYE_GREEN, cover(le.min(re), px));
@@ -156,7 +152,6 @@ pub fn rgba(size: u32) -> Vec<u8> {
             let rp = ellipse(x, y, RIGHT_EYE, PUPIL_RX, PUPIL_RY);
             color = mix(color, PUPIL_DARK, cover(lp.min(rp), px));
 
-            // Nose triangle + hanging zipper pull tab!
             let nose = triangle(x, y, NOSE_TRI) - 0.008;
             color = mix(color, ORANGE, cover(nose, px));
 
@@ -172,11 +167,119 @@ pub fn rgba(size: u32) -> Vec<u8> {
     out
 }
 
-/// Multi-resolution Windows `.ico` file bytes (16..256 px).
+/// Unpremultiplied RGBA buffer of the custom **Zipped Folder** archive filetype icon:
+/// - Warm orange-amber back folder plate & raised top-left folder tab
+/// - Crisp white document sheet peeking from inside the folder
+/// - Sleek Obsidian dark-slate front folder pocket with orange top rim highlight
+/// - Vertical recessed zipper channel with interlocking metallic zipper teeth
+/// - Prominent orange zipper slider & pull-tab clasp in the center.
+pub fn archive_rgba(size: u32) -> Vec<u8> {
+    let px = 1.0 / size as f32;
+    let mut out = Vec::with_capacity((size * size * 4) as usize);
+
+    const SLATE_TOP: [f32; 3] = [0x2a as f32 / 255.0, 0x2f as f32 / 255.0, 0x44 as f32 / 255.0];
+    const SLATE_BOT: [f32; 3] = [0x17 as f32 / 255.0, 0x1a as f32 / 255.0, 0x28 as f32 / 255.0];
+    const TRACK_DARK: [f32; 3] = [0x0e as f32 / 255.0, 0x10 as f32 / 255.0, 0x18 as f32 / 255.0];
+    const TOOTH_LIGHT: [f32; 3] = [0xe4 as f32 / 255.0, 0xe8 as f32 / 255.0, 0xf2 as f32 / 255.0];
+
+    for row in 0..size {
+        for col in 0..size {
+            let x = (col as f32 + 0.5) * px;
+            let y = (row as f32 + 0.5) * px;
+
+            // 1. Folder back plate + top-left folder tab union
+            let back_body = rounded_rect(x, y, 0.50, 0.52, 0.44, 0.34, 0.075);
+            let back_tab = rounded_rect(x, y, 0.255, 0.22, 0.185, 0.10, 0.055);
+            let back_d = back_body.min(back_tab);
+
+            // 2. Front folder pocket (slightly lower, wider face)
+            let front_d = rounded_rect(x, y, 0.50, 0.60, 0.44, 0.29, 0.080);
+
+            let union_d = back_d.min(front_d);
+            let alpha = cover(union_d, px);
+            if alpha <= 0.0 {
+                out.extend([0, 0, 0, 0]);
+                continue;
+            }
+
+            // Base back folder color (warm amber-orange gradient)
+            let back_t = ((y - 0.12) / 0.50).clamp(0.0, 1.0);
+            let mut color = mix(ORANGE, ORANGE_DEEP, back_t);
+
+            // Crisp white paper sheet peeking out above the front pocket
+            let paper_d = rounded_rect(x, y, 0.53, 0.31, 0.35, 0.07, 0.025);
+            let paper_cov = cover(paper_d, px);
+            if paper_cov > 0.0 {
+                color = mix(color, CAT_FILL, paper_cov * 0.95);
+            }
+
+            // Front Obsidian-slate pocket
+            let front_cov = cover(front_d, px);
+            if front_cov > 0.0 {
+                let ft = ((y - 0.31) / 0.58).clamp(0.0, 1.0);
+                let mut front_col = mix(SLATE_TOP, SLATE_BOT, ft);
+
+                // Top-edge Housecat Orange rim accent along the pocket lip (y ~ 0.31..0.345)
+                let lip_d = rounded_rect(x, y, 0.50, 0.326, 0.425, 0.016, 0.010);
+                front_col = mix(front_col, ORANGE, cover(lip_d, px) * 0.92);
+
+                // Vertical recessed zipper channel down the center of the folder
+                let track_d = rounded_rect(x, y, 0.50, 0.60, 0.068, 0.285, 0.020);
+                let track_cov = cover(track_d, px);
+                if track_cov > 0.0 {
+                    front_col = mix(front_col, TRACK_DARK, track_cov);
+
+                    // Interlocking left/right metallic zipper teeth along the channel
+                    if (0.35..=0.85).contains(&y) {
+                        let step = 0.048;
+                        let idx = ((y - 0.35) / step).floor() as i32;
+                        let tooth_cy = 0.35 + (idx as f32 + 0.5) * step;
+                        let tooth_cx = if idx % 2 == 0 { 0.478 } else { 0.522 };
+                        let tooth_d = rounded_rect(x, y, tooth_cx, tooth_cy, 0.032, 0.014, 0.006);
+                        front_col = mix(front_col, TOOTH_LIGHT, cover(tooth_d, px) * 0.92);
+                    }
+                }
+
+                // Zipper slider & hanging orange pull-tab clasp in the middle of the folder
+                let slider_d = rounded_rect(x, y, 0.50, 0.535, 0.062, 0.052, 0.022);
+                front_col = mix(front_col, CAT_FILL, cover(slider_d, px));
+
+                let pull_d = rounded_rect(x, y, 0.50, 0.635, 0.048, 0.068, 0.024);
+                front_col = mix(front_col, ORANGE, cover(pull_d, px));
+
+                let hole_d = ((x - 0.50).powi(2) + (y - 0.652).powi(2)).sqrt() - 0.019;
+                front_col = mix(front_col, TRACK_DARK, cover(hole_d, px));
+
+                // Small emerald status pip on bottom-right corner of folder
+                let pip_d = ((x - 0.80).powi(2) + (y - 0.77).powi(2)).sqrt() - 0.034;
+                front_col = mix(front_col, EYE_GREEN, cover(pip_d, px));
+
+                color = mix(color, front_col, front_cov);
+            }
+
+            out.extend(color.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8));
+            out.push((alpha * 255.0).round() as u8);
+        }
+    }
+    out
+}
+
+/// Multi-resolution Windows `.ico` file bytes for the main ZipCat app icon.
 #[allow(dead_code)]
 pub fn ico() -> Vec<u8> {
+    encode_ico(rgba)
+}
+
+/// Multi-resolution Windows `.ico` file bytes for the Zipped Folder archive filetype icon.
+#[allow(dead_code)]
+pub fn archive_ico() -> Vec<u8> {
+    encode_ico(archive_rgba)
+}
+
+#[allow(dead_code)]
+fn encode_ico(render: fn(u32) -> Vec<u8>) -> Vec<u8> {
     const SIZES: [u32; 7] = [16, 24, 32, 48, 64, 128, 256];
-    let images: Vec<Vec<u8>> = SIZES.iter().map(|&s| bmp(s)).collect();
+    let images: Vec<Vec<u8>> = SIZES.iter().map(|&s| bmp(s, render)).collect();
     let mut out = Vec::new();
     out.extend(0u16.to_le_bytes());
     out.extend(1u16.to_le_bytes());
@@ -198,8 +301,8 @@ pub fn ico() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
-fn bmp(size: u32) -> Vec<u8> {
-    let rgba = rgba(size);
+fn bmp(size: u32, render: fn(u32) -> Vec<u8>) -> Vec<u8> {
+    let rgba = render(size);
     let mask_row = size.div_ceil(32) * 4;
     let mut out = Vec::new();
     out.extend(40u32.to_le_bytes());
@@ -223,21 +326,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renders_zipcat_icon_and_ico() {
-        let buf = rgba(64);
-        assert_eq!(buf.len(), 64 * 64 * 4);
-        assert_eq!(buf[3], 0, "top-left corner outside rounded rect is transparent");
-        let center_alpha = buf[(32 * 64 + 32) * 4 + 3];
-        assert_eq!(center_alpha, 255);
+    fn renders_both_app_and_archive_icons() {
+        let app_buf = rgba(64);
+        assert_eq!(app_buf.len(), 64 * 64 * 4);
+        assert_eq!(app_buf[3], 0);
+        assert_eq!(app_buf[(32 * 64 + 32) * 4 + 3], 255);
 
-        let ico_bytes = ico();
-        assert_eq!(&ico_bytes[0..4], &[0, 0, 1, 0]);
+        let arch_buf = archive_rgba(64);
+        assert_eq!(arch_buf.len(), 64 * 64 * 4);
+        assert_eq!(arch_buf[3], 0, "outside folder silhouette is transparent");
+        assert_eq!(
+            arch_buf[(36 * 64 + 32) * 4 + 3],
+            255,
+            "folder center is opaque"
+        );
+
+        assert_eq!(&ico()[0..4], &[0, 0, 1, 0]);
+        assert_eq!(&archive_ico()[0..4], &[0, 0, 1, 0]);
     }
 
     #[test]
-    #[ignore = "writes assets/zipcat.ico when invoked explicitly"]
-    fn write_ico_asset() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/zipcat.ico");
-        std::fs::write(path, ico()).unwrap();
+    #[ignore = "writes assets/zipcat.ico and assets/zipcat-archive.ico when invoked explicitly"]
+    fn write_ico_assets() {
+        let assets_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets");
+        std::fs::write(format!("{assets_dir}/zipcat.ico"), ico()).unwrap();
+        std::fs::write(format!("{assets_dir}/zipcat-archive.ico"), archive_ico()).unwrap();
     }
 }

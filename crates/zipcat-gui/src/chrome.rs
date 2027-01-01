@@ -9,7 +9,6 @@ use eframe::egui::{
     self, Align, Color32, CornerRadius, FontFamily, FontId, Id, Layout, Margin, Pos2, Rect,
     RichText, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2,
 };
-use zipcat_core::RELEASE_CHANNEL;
 use zipcat_core::fs_nav::{PinnedKind, format_bytes};
 
 use crate::logo;
@@ -126,18 +125,6 @@ pub fn render_titlebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                         .strong()
                         .color(p.text_primary),
                 );
-                egui::Frame::new()
-                    .fill(ACCENT.gamma_multiply(0.14))
-                    .corner_radius(CornerRadius::same(4))
-                    .inner_margin(Margin::symmetric(5, 1))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(RELEASE_CHANNEL)
-                                .size(9.8)
-                                .strong()
-                                .color(p.accent_text),
-                        );
-                    });
 
                 ui.add_space(8.0);
 
@@ -151,6 +138,7 @@ pub fn render_titlebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                     let title = app.tabs[idx].tab_title();
                     let is_enc = app.tabs[idx].is_encrypted_archive();
                     let is_arch = app.tabs[idx].is_in_archive();
+                    let closable = tab_count > 1 || is_arch;
 
                     let tab_resp = draw_titlebar_tab(
                         ui,
@@ -159,7 +147,7 @@ pub fn render_titlebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                         is_active,
                         is_arch,
                         is_enc,
-                        tab_count > 1,
+                        closable,
                         p,
                     );
                     if tab_resp.clicked_tab {
@@ -266,16 +254,31 @@ fn draw_titlebar_tab(
     let (outer, _) = ui.allocate_exact_size(Vec2::new(tab_w, 38.0), Sense::hover());
     let tab_rect = Rect::from_min_max(Pos2::new(outer.left(), outer.bottom() - 31.0), outer.max);
 
+    // Non-overlapping hit regions: `body_hit_rect` stops strictly left of `close_rect`
+    // so `tab_resp` never intercepts hover or click events intended for the `×` close button!
     let close_rect = Rect::from_center_size(
-        Pos2::new(tab_rect.right() - 13.0, tab_rect.center().y),
-        Vec2::new(16.0, 16.0),
+        Pos2::new(tab_rect.right() - 14.0, tab_rect.center().y),
+        Vec2::new(20.0, 20.0),
     );
+    let body_right = if closable {
+        (close_rect.left() - 2.0).max(tab_rect.left() + 24.0)
+    } else {
+        tab_rect.right()
+    };
+    let body_hit_rect = Rect::from_min_max(tab_rect.min, Pos2::new(body_right, tab_rect.bottom()));
+
+    let tab_resp = ui.interact(body_hit_rect, ui.id().with(("tab_body", tab_idx)), Sense::click());
     let close_resp = if closable {
-        Some(ui.interact(close_rect, ui.id().with(("tab_close", tab_idx)), Sense::click()))
+        Some(ui.interact(
+            close_rect,
+            ui.id().with(("tab_close", tab_idx)),
+            Sense::click(),
+        ))
     } else {
         None
     };
-    let tab_resp = ui.interact(tab_rect, ui.id().with(("tab_body", tab_idx)), Sense::click());
+
+    let any_hovered = tab_resp.hovered() || close_resp.as_ref().is_some_and(|r| r.hovered());
 
     let top_round = CornerRadius {
         nw: 6,
@@ -304,7 +307,7 @@ fn draw_titlebar_tab(
         );
         ui.painter()
             .rect_filled(accent_bar, CornerRadius::same(1), ACCENT);
-    } else if tab_resp.hovered() {
+    } else if any_hovered {
         ui.painter().rect_filled(tab_rect, top_round, p.faint_bg);
     }
 
@@ -333,7 +336,7 @@ fn draw_titlebar_tab(
         tab_rect.right() - text_x - 8.0
     })
     .max(16.0);
-    let fg = if active || tab_resp.hovered() {
+    let fg = if active || any_hovered {
         p.text_primary
     } else {
         p.text_weak
@@ -360,14 +363,14 @@ fn draw_titlebar_tab(
     );
 
     let mut clicked_close = tab_resp.middle_clicked();
-    if let Some(cr) = &close_resp {
+    if let Some(cr) = close_resp {
         if cr.hovered() {
             ui.painter()
-                .rect_filled(close_rect, CornerRadius::same(3), p.ctrl_hover);
+                .rect_filled(close_rect.shrink(1.5), CornerRadius::same(4), p.ctrl_hover);
         }
         let c = close_rect.center();
         let s = Stroke::new(
-            1.1_f32,
+            1.25_f32,
             if cr.hovered() {
                 p.text_primary
             } else {
@@ -375,13 +378,16 @@ fn draw_titlebar_tab(
             },
         );
         ui.painter().line_segment(
-            [Pos2::new(c.x - 3.0, c.y - 3.0), Pos2::new(c.x + 3.0, c.y + 3.0)],
+            [Pos2::new(c.x - 3.5, c.y - 3.5), Pos2::new(c.x + 3.5, c.y + 3.5)],
             s,
         );
         ui.painter().line_segment(
-            [Pos2::new(c.x + 3.0, c.y - 3.0), Pos2::new(c.x - 3.0, c.y + 3.0)],
+            [Pos2::new(c.x + 3.5, c.y - 3.5), Pos2::new(c.x - 3.5, c.y + 3.5)],
             s,
         );
+        let cr = cr
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Close tab (Ctrl+W)");
         if cr.clicked() {
             clicked_close = true;
         }
@@ -775,6 +781,7 @@ pub fn render_sidebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                 .clicked()
                 {
                     app.shell_registered = zipcat_sys::is_shell_extension_registered();
+                    app.is_default_handler = zipcat_sys::is_default_archive_handler();
                     app.settings_open = true;
                 }
                 ui.add_space(4.0);

@@ -2,6 +2,19 @@
 
 All notable changes to **ZipCat** will be documented in this file.
 
+## [1.0.0]
+
+### Added
+- **Custom Zipped-Folder Archive Filetype Icon**: Procedural multi-resolution `.ico` (`assets/zipcat-archive.ico`, embedded into `zipcat.exe` at icon index `1`) displayed across Windows Explorer whenever ZipCat is the default archive handler.
+- **One-Click Default Archive App Prompt & Settings Control**: Non-intrusive prompt bar (plus permanent **Settings → Default Archive Handler** action) that registers `ZipCat.Archive`, `RegisteredApplications`, and `Capabilities\FileAssociations` for `.7z`, `.zip`, `.tar`, `.gz`, `.tgz`, `.zst`, `.tzst`, `.jar`, `.apk`, and `.epub` in one click.
+
+### Fixed
+- **Titlebar Multi-Tab Close Button**: Separated tab body and close (`×`) hit-test regions so `×` clicks and hover states register reliably every time instead of being intercepted by the tab body.
+
+### Changed
+- Promoted ZipCat to stable **`v1.0.0`** (removed `BETA` pre-release markers across GUI, CLI, and MSI package).
+- Removed the **Row Separators** option from Settings for a cleaner, consistent borderless table presentation.
+
 ## [0.1.3] - BETA
 
 ### Added

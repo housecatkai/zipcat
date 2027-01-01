@@ -13,9 +13,6 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Current release channel label displayed in the UI and CLI.
-pub const RELEASE_CHANNEL: &str = "BETA";
-
 /// Supported archive container formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ArchiveFormat {

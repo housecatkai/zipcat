@@ -59,7 +59,7 @@ jobs:
           $stage = New-Item -ItemType Directory -Path dist/zipcat-portable -Force
           Copy-Item target/release/zipcat.exe, target/release/zc.exe, target/release/zipcat_shell.dll $stage
           New-Item -ItemType Directory -Path "$stage/assets" -Force | Out-Null
-          Copy-Item assets/logo.svg, assets/zipcat.ico "$stage/assets"
+          Copy-Item assets/logo.svg, assets/zipcat.ico, assets/zipcat-archive.ico "$stage/assets"
           Copy-Item README.md, LICENSE, CHANGELOG.md $stage
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/$zipName" -Force
           $hash = (Get-FileHash -Algorithm SHA256 "dist/$zipName").Hash.ToLowerInvariant()
@@ -110,6 +110,6 @@ jobs:
             FLAGS="--prerelease"
           fi
           gh release create "$TAG" dist/* \
-            --title "ZipCat $TAG (BETA)" \
+            --title "ZipCat $TAG" \
             --generate-notes \
             $FLAGS

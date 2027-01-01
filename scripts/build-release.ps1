@@ -21,7 +21,7 @@ try {
         $Version = $match.Groups[1].Value
     }
 
-    Write-Host "Building ZipCat v$Version (BETA) release binaries..." -ForegroundColor Cyan
+    Write-Host "Building ZipCat v$Version release binaries..." -ForegroundColor Cyan
     cargo build --release --workspace
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed (exit $LASTEXITCODE)" }
 
@@ -32,7 +32,7 @@ try {
 
     Copy-Item target\release\zipcat.exe, target\release\zc.exe, target\release\zipcat_shell.dll $stage
     New-Item -ItemType Directory -Path (Join-Path $stage 'assets') -Force | Out-Null
-    Copy-Item assets\logo.svg, assets\zipcat.ico (Join-Path $stage 'assets')
+    Copy-Item assets\logo.svg, assets\zipcat.ico, assets\zipcat-archive.ico (Join-Path $stage 'assets')
     Copy-Item README.md, LICENSE, CHANGELOG.md $stage
 
     $zipName = "zipcat-$Version-x86_64-pc-windows-msvc.zip"

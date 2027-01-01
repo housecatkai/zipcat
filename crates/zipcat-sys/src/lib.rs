@@ -1,12 +1,27 @@
 //! Thin, audited Windows integration layer for ZipCat:
 //! - NTFS `Zone.Identifier` (Mark-of-the-Web) propagation
 //! - Per-user (`HKCU\Software\Classes`) Windows Explorer Shell Extension (`zipcat_shell.dll`)
-//!   and archive `OpenWithProgids` registration/unregistration.
+//! - One-click Default Archive Handler registration (`ZipCat.Archive`, custom zipped-folder
+//!   `DefaultIcon` at `"zipcat.exe",1`, `RegisteredApplications`, and `Capabilities\FileAssociations`).
 
 use std::path::Path;
 
 /// CLSID of the ZipCat `IContextMenu` Shell Extension (`zipcat_shell.dll`).
 pub const SHELL_EXT_CLSID: &str = "{8E4C7A21-5F3B-4D92-A6C1-2B8E9D4F1A73}";
+
+/// All archive file extensions ZipCat can register as default handler for.
+pub const SUPPORTED_EXTENSIONS: [&str; 10] = [
+    ".7z", ".zip", ".tar", ".gz", ".tgz", ".zst", ".tzst", ".jar", ".apk", ".epub",
+];
+
+/// Result of registering ZipCat as the default archive handler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DefaultHandlerResult {
+    /// `true` if Windows had a pre-existing `UserChoice` lock on one or more extensions (like `.zip`)
+    /// and Windows Settings (`ms-settings:defaultapps?registeredAppUser=ZipCat`) was opened so the
+    /// user can confirm with one click.
+    pub opened_system_default_apps: bool,
+}
 
 /// Reads the NTFS `Zone.Identifier` Alternate Data Stream from `source` (if present)
 /// and copies it to `target` so Windows preserves Mark-of-the-Web security metadata
@@ -35,24 +50,10 @@ pub fn propagate_zone_identifier(_source: &Path, _target: &Path) -> std::io::Res
 /// Check whether the ZipCat Explorer context-menu handler is registered (in HKCU or HKLM).
 #[cfg(windows)]
 pub fn is_shell_extension_registered() -> bool {
-    use windows_sys::Win32::System::Registry::{
-        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegOpenKeyExW,
-    };
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
-    let subkey = wide_null("Software\\Classes\\*\\shellex\\ContextMenuHandlers\\ZipCat");
-    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
-        let mut hkey = std::ptr::null_mut();
-        // SAFETY: `subkey` is NUL-terminated UTF-16 and `hkey` is closed immediately on success.
-        let status = unsafe { RegOpenKeyExW(root, subkey.as_ptr(), 0, KEY_READ, &mut hkey) };
-        if status == 0 {
-            // SAFETY: `hkey` was just opened by `RegOpenKeyExW`.
-            unsafe {
-                RegCloseKey(hkey);
-            }
-            return true;
-        }
-    }
-    false
+    let subkey = "Software\\Classes\\*\\shellex\\ContextMenuHandlers\\ZipCat";
+    key_exists(HKEY_CURRENT_USER, subkey) || key_exists(HKEY_LOCAL_MACHINE, subkey)
 }
 
 #[cfg(not(windows))]
@@ -60,8 +61,207 @@ pub fn is_shell_extension_registered() -> bool {
     false
 }
 
-/// Register `zipcat_shell.dll` and `ZipCat.Archive` under `HKCU\Software\Classes`
-/// (requires no UAC elevation and takes effect immediately in Windows Explorer).
+/// Check whether ZipCat is already registered as the user's default archive handler.
+#[cfg(windows)]
+pub fn is_default_archive_handler() -> bool {
+    use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
+
+    // Check primary `.7z` class association or `UserChoice` ProgId
+    let sevenz_choice = read_reg_sz(
+        HKEY_CURRENT_USER,
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.7z\\UserChoice",
+        Some("ProgId"),
+    );
+    if sevenz_choice.as_deref() == Some("ZipCat.Archive") {
+        return true;
+    }
+    let sevenz_cls = read_reg_sz(HKEY_CURRENT_USER, "Software\\Classes\\.7z", None);
+    sevenz_cls.as_deref() == Some("ZipCat.Archive")
+        && read_reg_sz(
+            HKEY_CURRENT_USER,
+            "Software\\RegisteredApplications",
+            Some("ZipCat"),
+        )
+        .is_some()
+}
+
+#[cfg(not(windows))]
+pub fn is_default_archive_handler() -> bool {
+    true
+}
+
+/// One-click registration of ZipCat as the default handler for all supported archive formats,
+/// assigning the custom **Zipped Folder** filetype icon (`"zipcat.exe",1`).
+#[cfg(windows)]
+pub fn set_default_archive_handler(exe_path: &Path) -> std::io::Result<DefaultHandlerResult> {
+    use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
+
+    register_prog_id_and_capabilities(exe_path)?;
+
+    for ext in SUPPORTED_EXTENSIONS {
+        set_reg_sz(
+            HKEY_CURRENT_USER,
+            &format!("Software\\Classes\\{ext}"),
+            None,
+            "ZipCat.Archive",
+        )?;
+        set_reg_sz(
+            HKEY_CURRENT_USER,
+            &format!("Software\\Classes\\{ext}\\OpenWithProgids"),
+            Some("ZipCat.Archive"),
+            "",
+        )?;
+    }
+
+    notify_shell_assoc_changed();
+
+    // Check if Windows `UserChoice` hash guard holds `.zip` or `.7z` to a different handler
+    // (such as Windows' built-in `CompressedFolder` on `.zip`). If so, launch the official
+    // Windows Default Apps page pre-filtered directly to `ZipCat` so the user can confirm in 1 click.
+    let mut has_foreign_user_choice = false;
+    for primary_ext in [".zip", ".7z"] {
+        if let Some(prog_id) = read_reg_sz(
+            HKEY_CURRENT_USER,
+            &format!(
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{primary_ext}\\UserChoice"
+            ),
+            Some("ProgId"),
+        ) && prog_id != "ZipCat.Archive"
+        {
+            has_foreign_user_choice = true;
+            break;
+        }
+    }
+
+    if has_foreign_user_choice {
+        let _ = std::process::Command::new("explorer.exe")
+            .arg("ms-settings:defaultapps?registeredAppUser=ZipCat")
+            .spawn();
+    }
+
+    Ok(DefaultHandlerResult {
+        opened_system_default_apps: has_foreign_user_choice,
+    })
+}
+
+#[cfg(not(windows))]
+pub fn set_default_archive_handler(_exe_path: &Path) -> std::io::Result<DefaultHandlerResult> {
+    Ok(DefaultHandlerResult {
+        opened_system_default_apps: false,
+    })
+}
+
+#[cfg(windows)]
+fn register_prog_id_and_capabilities(exe_path: &Path) -> std::io::Result<()> {
+    use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
+
+    // Prefer `"zipcat.exe",1` (embedded custom Zipped Folder archive icon), or sibling `zipcat-archive.ico` if present.
+    let archive_icon_spec = format!("\"{}\",1", exe_path.display());
+    let app_icon_spec = format!("\"{}\",0", exe_path.display());
+    let open_cmd = format!("\"{}\" \"%1\"", exe_path.display());
+
+    // 1. ProgID `ZipCat.Archive` with custom Zipped Folder `DefaultIcon`
+    let prog_id = "Software\\Classes\\ZipCat.Archive";
+    set_reg_sz(HKEY_CURRENT_USER, prog_id, None, "ZipCat Archive")?;
+    set_reg_sz(
+        HKEY_CURRENT_USER,
+        prog_id,
+        Some("FriendlyTypeName"),
+        "ZipCat Archive",
+    )?;
+    set_reg_sz(
+        HKEY_CURRENT_USER,
+        &format!("{prog_id}\\DefaultIcon"),
+        None,
+        &archive_icon_spec,
+    )?;
+    set_reg_sz(
+        HKEY_CURRENT_USER,
+        &format!("{prog_id}\\shell\\open"),
+        None,
+        "Open with ZipCat",
+    )?;
+    set_reg_sz(
+        HKEY_CURRENT_USER,
+        &format!("{prog_id}\\shell\\open"),
+        Some("Icon"),
+        &app_icon_spec,
+    )?;
+    set_reg_sz(
+        HKEY_CURRENT_USER,
+        &format!("{prog_id}\\shell\\open\\command"),
+        None,
+        &open_cmd,
+    )?;
+
+    // 2. `Applications\zipcat.exe` registration
+    let app_key = "Software\\Classes\\Applications\\zipcat.exe";
+    set_reg_sz(
+        HKEY_CURRENT_USER,
+        app_key,
+        Some("FriendlyAppName"),
+        "ZipCat",
+    )?;
+    set_reg_sz(
+        HKEY_CURRENT_USER,
+        &format!("{app_key}\\DefaultIcon"),
+        None,
+        &archive_icon_spec,
+    )?;
+    set_reg_sz(
+        HKEY_CURRENT_USER,
+        &format!("{app_key}\\shell\\open\\command"),
+        None,
+        &open_cmd,
+    )?;
+    for ext in SUPPORTED_EXTENSIONS {
+        set_reg_sz(
+            HKEY_CURRENT_USER,
+            &format!("{app_key}\\SupportedTypes"),
+            Some(ext),
+            "",
+        )?;
+    }
+
+    // 3. Windows Default Apps `Capabilities` & `RegisteredApplications`
+    let cap_key = "Software\\Housecat\\ZipCat\\Capabilities";
+    set_reg_sz(
+        HKEY_CURRENT_USER,
+        cap_key,
+        Some("ApplicationName"),
+        "ZipCat",
+    )?;
+    set_reg_sz(
+        HKEY_CURRENT_USER,
+        cap_key,
+        Some("ApplicationDescription"),
+        "Fast, multi-threaded Rust archive manager with AES-256 encryption.",
+    )?;
+    set_reg_sz(
+        HKEY_CURRENT_USER,
+        cap_key,
+        Some("ApplicationIcon"),
+        &app_icon_spec,
+    )?;
+    for ext in SUPPORTED_EXTENSIONS {
+        set_reg_sz(
+            HKEY_CURRENT_USER,
+            &format!("{cap_key}\\FileAssociations"),
+            Some(ext),
+            "ZipCat.Archive",
+        )?;
+    }
+    set_reg_sz(
+        HKEY_CURRENT_USER,
+        "Software\\RegisteredApplications",
+        Some("ZipCat"),
+        cap_key,
+    )?;
+
+    Ok(())
+}
+
+/// Register `zipcat_shell.dll` and `ZipCat.Archive` under `HKCU\Software\Classes`.
 #[cfg(windows)]
 pub fn register_shell_extension(dll_path: &Path, exe_path: &Path) -> std::io::Result<()> {
     use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
@@ -105,23 +305,8 @@ pub fn register_shell_extension(dll_path: &Path, exe_path: &Path) -> std::io::Re
         "ZipCat Shell Extension",
     )?;
 
-    // Register ProgID for "Open with -> ZipCat"
-    let prog_id = "Software\\Classes\\ZipCat.Archive";
-    set_reg_sz(HKEY_CURRENT_USER, prog_id, None, "ZipCat Archive")?;
-    set_reg_sz(
-        HKEY_CURRENT_USER,
-        &format!("{prog_id}\\DefaultIcon"),
-        None,
-        &format!("\"{}\",0", exe_path.display()),
-    )?;
-    set_reg_sz(
-        HKEY_CURRENT_USER,
-        &format!("{prog_id}\\shell\\open\\command"),
-        None,
-        &format!("\"{}\" \"%1\"", exe_path.display()),
-    )?;
-
-    for ext in [".7z", ".zip", ".tar", ".gz", ".tgz", ".zst", ".tzst"] {
+    register_prog_id_and_capabilities(exe_path)?;
+    for ext in SUPPORTED_EXTENSIONS {
         set_reg_sz(
             HKEY_CURRENT_USER,
             &format!("Software\\Classes\\{ext}\\OpenWithProgids"),
@@ -149,7 +334,6 @@ pub fn unregister_shell_extension() -> std::io::Result<()> {
         "Software\\Classes\\*\\shellex\\ContextMenuHandlers\\ZipCat".to_owned(),
         "Software\\Classes\\Directory\\shellex\\ContextMenuHandlers\\ZipCat".to_owned(),
         "Software\\Classes\\Directory\\Background\\shellex\\ContextMenuHandlers\\ZipCat".to_owned(),
-        "Software\\Classes\\ZipCat.Archive".to_owned(),
     ] {
         let w = wide_null(&key);
         // SAFETY: `w` is a NUL-terminated UTF-16 registry path under `HKEY_CURRENT_USER`.
@@ -174,6 +358,87 @@ fn wide_null(s: &str) -> Vec<u16> {
         .encode_wide()
         .chain(std::iter::once(0))
         .collect()
+}
+
+#[cfg(windows)]
+fn key_exists(root: windows_sys::Win32::System::Registry::HKEY, subkey: &str) -> bool {
+    use windows_sys::Win32::System::Registry::{KEY_READ, RegCloseKey, RegOpenKeyExW};
+    let sub_w = wide_null(subkey);
+    let mut hkey = std::ptr::null_mut();
+    // SAFETY: `sub_w` is NUL-terminated UTF-16; `hkey` is closed immediately on success.
+    let rc = unsafe { RegOpenKeyExW(root, sub_w.as_ptr(), 0, KEY_READ, &mut hkey) };
+    if rc == 0 {
+        // SAFETY: `hkey` was opened by `RegOpenKeyExW`.
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(windows)]
+fn read_reg_sz(
+    root: windows_sys::Win32::System::Registry::HKEY,
+    subkey: &str,
+    value_name: Option<&str>,
+) -> Option<String> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Registry::{
+        KEY_READ, REG_SZ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+    };
+
+    let sub_w = wide_null(subkey);
+    let mut hkey = std::ptr::null_mut();
+    // SAFETY: `sub_w` is NUL-terminated UTF-16.
+    if unsafe { RegOpenKeyExW(root, sub_w.as_ptr(), 0, KEY_READ, &mut hkey) } != 0 {
+        return None;
+    }
+
+    let name_w = value_name.map(wide_null);
+    let mut kind = 0u32;
+    let mut byte_len = 0u32;
+    // SAFETY: Querying value size with null data pointer.
+    let q1 = unsafe {
+        RegQueryValueExW(
+            hkey,
+            name_w.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+            std::ptr::null(),
+            &mut kind,
+            std::ptr::null_mut(),
+            &mut byte_len,
+        )
+    };
+    if q1 != 0 || kind != REG_SZ || byte_len < 2 {
+        // SAFETY: Closing valid `hkey`.
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        return None;
+    }
+
+    let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
+    // SAFETY: `buf` has space for `byte_len` bytes.
+    let q2 = unsafe {
+        RegQueryValueExW(
+            hkey,
+            name_w.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+            std::ptr::null(),
+            &mut kind,
+            buf.as_mut_ptr().cast::<u8>(),
+            &mut byte_len,
+        )
+    };
+    // SAFETY: Closing valid `hkey`.
+    unsafe {
+        RegCloseKey(hkey);
+    }
+    if q2 != 0 {
+        return None;
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(std::ffi::OsString::from_wide(&buf[..end]).to_string_lossy().into_owned())
 }
 
 #[cfg(windows)]
