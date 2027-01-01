@@ -47,6 +47,200 @@ pub fn propagate_zone_identifier(_source: &Path, _target: &Path) -> std::io::Res
     Ok(false)
 }
 
+/// Tag a newly downloaded network file with the NTFS `Zone.Identifier` (`ZoneId=3`, Internet)
+/// Alternate Data Stream when Mark-of-the-Web preservation is enabled.
+#[cfg(windows)]
+pub fn write_internet_zone_identifier(target: &Path) -> std::io::Result<()> {
+    let mut dst_ads = target.as_os_str().to_os_string();
+    dst_ads.push(":Zone.Identifier");
+    std::fs::write(&dst_ads, b"[ZoneTransfer]\r\nZoneId=3\r\n")
+}
+
+#[cfg(not(windows))]
+pub fn write_internet_zone_identifier(_target: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Windows OpenSSH Agent named pipe path (`\\.\pipe\openssh-ssh-agent`).
+pub const OPENSSH_AGENT_PIPE: &str = r"\\.\pipe\openssh-ssh-agent";
+
+/// Returns `true` if the Windows OpenSSH Authentication Agent named pipe is active.
+#[cfg(windows)]
+pub fn is_openssh_agent_available() -> bool {
+    use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
+    let pipe_w = wide_null(OPENSSH_AGENT_PIPE);
+    // SAFETY: `pipe_w` is a NUL-terminated UTF-16 named-pipe path.
+    unsafe { WaitNamedPipeW(pipe_w.as_ptr(), 25) != 0 }
+}
+
+#[cfg(not(windows))]
+pub fn is_openssh_agent_available() -> bool {
+    std::env::var_os("SSH_AUTH_SOCK").is_some()
+}
+
+/// Encrypt (`seal`) secret bytes using Windows DPAPI (`CryptProtectData`) bound to the
+/// current signed-in Windows user account (`CRYPTPROTECT_UI_FORBIDDEN`) plus optional `entropy`.
+#[cfg(windows)]
+pub fn dpapi_seal(plaintext: &[u8], entropy: &[u8]) -> std::io::Result<Vec<u8>> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData,
+    };
+
+    let mut in_copy = zeroize::Zeroizing::new(plaintext.to_vec());
+    let mut ent_copy = zeroize::Zeroizing::new(entropy.to_vec());
+
+    let in_blob = CRYPT_INTEGER_BLOB {
+        cbData: in_copy.len() as u32,
+        pbData: if in_copy.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            in_copy.as_mut_ptr()
+        },
+    };
+    let ent_blob = CRYPT_INTEGER_BLOB {
+        cbData: ent_copy.len() as u32,
+        pbData: if ent_copy.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            ent_copy.as_mut_ptr()
+        },
+    };
+    let mut out_blob = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
+    let desc_w = wide_null("ZipCat Credential Vault Key");
+
+    // SAFETY: Input blobs reference valid live buffers for the duration of the call;
+    // `out_blob.pbData` is allocated by Windows and freed below via `LocalFree`.
+    let ok = unsafe {
+        CryptProtectData(
+            &in_blob,
+            desc_w.as_ptr(),
+            if entropy.is_empty() {
+                std::ptr::null()
+            } else {
+                &ent_blob
+            },
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out_blob,
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+
+    // SAFETY: `out_blob.pbData` points to `out_blob.cbData` initialized bytes from `CryptProtectData`.
+    let sealed =
+        unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize).to_vec() };
+    // SAFETY: `out_blob.pbData` was allocated by `CryptProtectData` with `LocalAlloc`.
+    unsafe {
+        LocalFree(out_blob.pbData.cast());
+    }
+    Ok(sealed)
+}
+
+#[cfg(not(windows))]
+pub fn dpapi_seal(_plaintext: &[u8], _entropy: &[u8]) -> std::io::Result<Vec<u8>> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Windows DPAPI is only available on Windows",
+    ))
+}
+
+/// Decrypt (`unseal`) secret bytes protected by [`dpapi_seal`], returning a zeroizing buffer.
+#[cfg(windows)]
+pub fn dpapi_unseal(
+    ciphertext: &[u8],
+    entropy: &[u8],
+) -> std::io::Result<zeroize::Zeroizing<Vec<u8>>> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData,
+    };
+
+    let mut in_copy = ciphertext.to_vec();
+    let mut ent_copy = zeroize::Zeroizing::new(entropy.to_vec());
+
+    let in_blob = CRYPT_INTEGER_BLOB {
+        cbData: in_copy.len() as u32,
+        pbData: if in_copy.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            in_copy.as_mut_ptr()
+        },
+    };
+    let ent_blob = CRYPT_INTEGER_BLOB {
+        cbData: ent_copy.len() as u32,
+        pbData: if ent_copy.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            ent_copy.as_mut_ptr()
+        },
+    };
+    let mut out_blob = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
+
+    // SAFETY: `in_blob` and `ent_blob` point to valid mutable slices; `out_blob.pbData` is
+    // zeroized and freed via `LocalFree` immediately after copying.
+    let ok = unsafe {
+        CryptUnprotectData(
+            &in_blob,
+            std::ptr::null_mut(),
+            if entropy.is_empty() {
+                std::ptr::null()
+            } else {
+                &ent_blob
+            },
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out_blob,
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+
+    // SAFETY: `out_blob.pbData` holds `out_blob.cbData` plaintext bytes allocated by Windows.
+    let plain = unsafe {
+        let slice = std::slice::from_raw_parts_mut(out_blob.pbData, out_blob.cbData as usize);
+        let vec = ZeroizingVec::from_slice_and_wipe(slice);
+        LocalFree(out_blob.pbData.cast());
+        vec
+    };
+    Ok(plain)
+}
+
+#[cfg(windows)]
+struct ZeroizingVec;
+
+#[cfg(windows)]
+impl ZeroizingVec {
+    fn from_slice_and_wipe(slice: &mut [u8]) -> zeroize::Zeroizing<Vec<u8>> {
+        use zeroize::Zeroize;
+        let out = zeroize::Zeroizing::new(slice.to_vec());
+        slice.zeroize();
+        out
+    }
+}
+
+#[cfg(not(windows))]
+pub fn dpapi_unseal(
+    _ciphertext: &[u8],
+    _entropy: &[u8],
+) -> std::io::Result<zeroize::Zeroizing<Vec<u8>>> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Windows DPAPI is only available on Windows",
+    ))
+}
+
 /// Check whether the ZipCat Explorer context-menu handler is registered (in HKCU or HKLM).
 #[cfg(windows)]
 pub fn is_shell_extension_registered() -> bool {
@@ -496,5 +690,24 @@ fn notify_shell_assoc_changed() {
             std::ptr::null(),
             std::ptr::null(),
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dpapi_roundtrip_and_entropy_check() {
+        let secret = b"zipcat-vault-master-key-32-bytes!";
+        let entropy = b"ZipCat::Vault::v1";
+        let sealed = dpapi_seal(secret, entropy).expect("dpapi_seal should succeed");
+        assert_ne!(sealed.as_slice(), secret);
+
+        let unsealed = dpapi_unseal(&sealed, entropy).expect("dpapi_unseal should succeed");
+        assert_eq!(unsealed.as_slice(), secret);
+
+        // Wrong entropy must fail decryption
+        assert!(dpapi_unseal(&sealed, b"wrong-entropy").is_err());
     }
 }

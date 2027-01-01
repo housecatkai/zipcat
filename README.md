@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/housecatkai/zipcat/releases/latest"><strong>Download Latest Release (v1.0.0)</strong></a>
+  <a href="https://github.com/housecatkai/zipcat/releases/latest"><strong>Download Latest Release (v1.1.0)</strong></a>
 </p>
 
 ---
@@ -22,6 +22,8 @@
 - **Multi-Threaded Engine**: Powered by `rayon` and parallel codecs so compression, extraction, and verification saturate modern CPUs without freezing the UI.
 - **Content & Filename Encryption**: AES-256 encryption with **7z encrypted headers** (hiding filenames and folder structure without the passphrase), WinZip AES-256 for `.zip`, zeroized secret buffers, and automatic **ZipSlip** path-traversal protection.
 - **Obsidian & Orange UI**: Dark (default), True-Black OLED, and Light themes with native Windows `Segoe UI` typography, resizable dynamically adapting columns, collapsed-by-default rail, and zero accessed-file history logging.
+- **FTP / FTPS / SFTP / SSH Network & Dual-Pane Same-Server Mode**: Browse remote servers directly inside Dual-Pane Explorer via a **Windows File Explorer-style working address bar** (`sftp://`, `ssh://`, `ftps://`, `ftp://`, `%APPDATA%`, `C:\...`), mount the same server in both panes for **instant server-side Copy & Move** (zero local download/upload), and stream `Archive ↔ Remote` directly in RAM with clear warning icons on unencrypted `ftp://` connections.
+- **Encrypted Credentials Vault & Real-Time Multi-Threaded Transfer Manager**: Saved credentials encrypted via **Windows DPAPI (default)** or opt-in **Argon2id + AES-256-GCM Master Passphrase** (with strict zero-history privacy), plus a real-time **4-thread default (`1..=8`)** Download/Upload Manager showing per-worker lanes, throughput sparkline, segmented SFTP downloads, and `.zcpart` pause/resume.
 - **Windows Explorer Context Menu & Custom Filetype Icons**: Native Rust COM shell extension (`zipcat_shell.dll`) adding **Extract**, **Add / Compress**, **Encrypt (AES-256)**, and **Test Integrity** right inside Windows Explorer, plus one-click Default App association with a bespoke **Zipped Folder** archive filetype icon.
 - **Silent Auto-Updater**: Automatically checks GitHub Releases on launch, verifies SHA-256 checksums, and upgrades seamlessly (supporting both MSI and Portable ZIP installations).
 
@@ -54,6 +56,12 @@ zc test backup.7z
 # Compute CRC32, SHA-256, and BLAKE3 hashes
 zc hash backup.7z
 
+# Network SFTP / FTPS / FTP operations (4 concurrent workers default)
+zc net ls sftp://deploy@10.0.0.5/var/backups
+zc net get sftp://deploy@10.0.0.5/var/backups/daily.7z .\downloads -t 4
+zc net put .\backup.7z -d ftps://nas.local/archives -t 4
+zc net server-op move sftp://deploy@10.0.0.5/incoming/data.7z /var/backups
+
 # Check for and install updates
 zc update
 ```
@@ -65,7 +73,8 @@ zc update
 | Crate | Binary / Library | Purpose |
 |---|---|---|
 | `zipcat-core` | Library | Unified archive VFS, format codecs, multi-threaded engine, AES-256 encryption, ZipSlip guard, and hashing |
-| `zipcat-sys` | Library | Audited Windows integration (Mark-of-the-Web `Zone.Identifier`, shell helpers) |
+| `zipcat-net` | Library | Pure-Rust SFTP/SSH2 & FTP/FTPS drivers, DPAPI + Argon2id/AES-256-GCM Vault, server-side copy/move, and multi-threaded transfer engine |
+| `zipcat-sys` | Library | Audited Windows integration (DPAPI `CryptProtectData`, OpenSSH Agent pipe, Mark-of-the-Web `Zone.Identifier`, shell helpers) |
 | `zipcat-gui` | `zipcat.exe` | Native Rust desktop GUI (`eframe` / `egui` on `glow`) |
 | `zipcat-shell` | `zipcat_shell.dll` | Native Windows Explorer COM context-menu shell extension (`IContextMenu`) |
 | `zipcat-cli` | `zc.exe` | Fast scriptable command-line interface |

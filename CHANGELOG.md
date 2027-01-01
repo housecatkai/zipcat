@@ -2,6 +2,26 @@
 
 All notable changes to **ZipCat** will be documented in this file.
 
+## [1.1.0]
+
+### Added
+- **FTP / FTPS / SFTP / SSH Dual-Pane Network Support (`crates/zipcat-net`)**:
+  - Pure-Rust SSH2 & SFTP v3 (`russh` + `russh-sftp`) and FTP / Explicit FTPS (`AUTH TLS`) / Implicit FTPS (`suppaftp` + `rustls`), integrated directly into ZipCat's Dual-Pane Explorer (`Local ↔ Remote`, `Archive ↔ Remote`, and `Remote ↔ Remote`).
+  - Supports password, keyboard-interactive 2FA, SSH private key files/inline keys (with encrypted passphrases), **Windows OpenSSH Agent** (`\\.\pipe\openssh-ssh-agent`) & Pageant, TOFU/MITM host-key verification, and HMAC-SHA256 blinded `known_hosts.zc` (zero plaintext server hostnames on disk).
+  - **Unencrypted Connection Warning Indicator**: Displays a prominent amber warning icon (`⚠`) in the tab strip, Windows-Explorer address bar, remote connection bar, Site Manager, and status bar whenever connected over plain unencrypted `ftp://`.
+- **Same-Server Dual-Pane Mode & Instant Server-Side Copy / Move**:
+  - Mount the same remote server simultaneously in both Dual-Pane views (`⇄ Open in Both Panes` or `Connect Both Panes`) to browse two remote folders side-by-side.
+  - Copy and Move operations between two panes on the same server execute **instantaneously server-side** (`SSH cp -a`, SFTP `copy-data` extension, SFTP `posix-rename` / `rename`, FTP `RNFR`/`RNTO`, and `SITE CPFR`/`CPTO`) without downloading or uploading files locally.
+- **Windows File Explorer-Style Working Address Bar**:
+  - Framed hybrid path & URI bar in every pane showing interactive clickable breadcrumb segments; clicking the blank area of the bar (or pressing `Ctrl+L`, `Alt+D`, or `F4`) edits and selects the full path (`C:\...`, `%APPDATA%`, `D:\archive.7z\subdir`) or remote URI (`sftp://`, `ssh://`, `ftps://`, `ftp://`).
+- **Encrypted Saved Credentials Vault (`vault.zc`)**:
+  - **Windows DPAPI (Default)**: User-bound Win32 `CryptProtectData` key sealing wrapping **AES-256-GCM** site storage with zero password friction.
+  - **Master Passphrase (Opt-In)**: Memory-hard **Argon2id** (`64 MiB`, `t = 3`, `p = 4`) + **AES-256-GCM** authenticated vault with idle auto-lock and `zeroize` RAM wiping. Ad-hoc Quick-Connect sessions and transfer queues never touch disk.
+- **Real-Time Multi-Threaded Download / Upload Transfer Manager**:
+  - **`4` concurrent transfer workers by default** (configurable `1..=8`), `32 × 64 KiB` pipelined SFTP windows, multi-range segmented downloads for single SFTP files `>= 32 MiB`, `.zcpart` byte-offset Pause/Resume, bandwidth throttling, conflict policies, and a live 60 FPS Transfer Drawer showing individual worker thread lanes (`T1..TN`) and a throughput sparkline.
+  - **Zero-Temp-Disk `Archive ↔ Remote` Streaming & Remote `.zip` Range Browsing**: Extract encrypted archive entries directly into remote upload streams without writing plaintext temp files locally, and browse remote `.zip` Central Directories over SFTP via sparse `64 KiB` range reads.
+  - **`zc net` CLI Commands**: `zc net ls`, `zc net get`, `zc net put`, and `zc net server-op copy|move`.
+
 ## [1.0.0]
 
 ### Added

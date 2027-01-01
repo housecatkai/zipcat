@@ -47,6 +47,11 @@ pub mod icon {
     pub const REFRESH: char = '\u{E72C}';
     pub const INSPECTOR: char = '\u{E89F}';
     pub const CLOSE: char = '\u{E711}';
+    pub const GLOBE: char = '\u{E774}';
+    pub const WARNING: char = '\u{E7BA}';
+    pub const TRANSFER: char = '\u{E8AB}';
+    pub const EDIT: char = '\u{E70F}';
+    pub const NEW_FOLDER: char = '\u{E8F4}';
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]

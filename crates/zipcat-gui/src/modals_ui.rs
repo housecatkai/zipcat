@@ -31,6 +31,7 @@ pub fn render_modals_and_toast(ctx: &egui::Context, app: &mut ZipCatApp, p: &Pal
     if app.settings_open {
         render_settings_modal(ctx, app, p);
     }
+    crate::net_modals_ui::render_network_modals(ctx, app, p);
     render_toast(ctx, app, p);
 }
 
@@ -789,6 +790,99 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
                         });
                 });
             });
+            ui.separator();
+
+            // Row 3b: Concurrent Network Transfers (`4` default)
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Concurrent Network Transfers")
+                            .size(13.0)
+                            .strong()
+                            .color(p.text_primary),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Parallel SFTP/FTPS worker channels for real-time download & upload queue.",
+                        )
+                        .size(11.5)
+                        .color(p.text_weak),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    egui::ComboBox::from_id_salt("settings_net_workers_combo")
+                        .width(140.0)
+                        .selected_text(format!("{} transfers", app.prefs.concurrent_transfers))
+                        .show_ui(ui, |ui| {
+                            for n in 1..=8usize {
+                                let label = if n == 4 {
+                                    "4 transfers (Default)".to_owned()
+                                } else {
+                                    format!("{n} transfers")
+                                };
+                                if ui
+                                    .selectable_value(
+                                        &mut app.prefs.concurrent_transfers,
+                                        n,
+                                        label,
+                                    )
+                                    .changed()
+                                {
+                                    app.net
+                                        .transfers
+                                        .set_max_workers(app.prefs.concurrent_transfers);
+                                    app.prefs.save();
+                                }
+                            }
+                        });
+                });
+            });
+            ui.separator();
+
+            // Row 3c: Credential Vault Encryption (Windows DPAPI Default vs. Master Passphrase Opt-In)
+            let mut open_master_opt_in = false;
+            let mut switch_dpapi = false;
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Saved Credentials Vault")
+                            .size(13.0)
+                            .strong()
+                            .color(p.text_primary),
+                    );
+                    ui.label(
+                        RichText::new(app.vault.protection().label())
+                            .size(11.5)
+                            .color(p.text_weak),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    match app.vault.protection() {
+                        zipcat_net::VaultProtection::Dpapi => {
+                            if ui.button("Set Master Passphrase…").clicked() {
+                                open_master_opt_in = true;
+                            }
+                        }
+                        zipcat_net::VaultProtection::MasterPassphrase => {
+                            if !app.vault.is_locked() && ui.button("Use Windows DPAPI").clicked() {
+                                switch_dpapi = true;
+                            }
+                        }
+                    }
+                });
+            });
+            if open_master_opt_in {
+                app.vault_modal = crate::state::VaultPassphraseModalState {
+                    open: true,
+                    mode: crate::state::VaultModalMode::EnableMasterPassphrase,
+                    passphrase: String::new(),
+                    confirm: String::new(),
+                    error: None,
+                };
+            }
+            if switch_dpapi && app.vault.switch_to_dpapi().is_ok() {
+                app.show_toast("Switched Credential Vault to Windows DPAPI default encryption");
+            }
             ui.separator();
 
             // Row 4: Preserve Mark-of-the-Web

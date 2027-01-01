@@ -4,19 +4,22 @@ mod chrome;
 mod inspector_ui;
 mod logo;
 mod modals_ui;
+mod net_modals_ui;
 mod pane_ui;
 mod state;
 mod theme;
+mod transfer_ui;
 
 use std::path::PathBuf;
 
 use eframe::egui;
 use zipcat_core::ArchiveFormat;
+use zipcat_net::TransferRequest;
 
 use crate::state::{PaneLocation, ZipCatApp, parse_launch_args};
 
-const DEFAULT_WINDOW_SIZE: egui::Vec2 = egui::vec2(1220.0, 740.0);
-const MIN_WINDOW_SIZE: egui::Vec2 = egui::vec2(820.0, 500.0);
+const DEFAULT_WINDOW_SIZE: egui::Vec2 = egui::vec2(1240.0, 760.0);
+const MIN_WINDOW_SIZE: egui::Vec2 = egui::vec2(840.0, 520.0);
 
 fn main() -> eframe::Result {
     let launch = parse_launch_args();
@@ -58,14 +61,37 @@ impl eframe::App for ZipCatApp {
             || self.extract_modal.open
             || self.encrypt_modal.open
             || self.unlock_modal.is_some()
-            || self.settings_open;
+            || self.settings_open
+            || self.site_modal.open
+            || self.host_key_modal.is_some()
+            || self.vault_modal.open
+            || self.remote_mkdir_modal.is_some();
+
+        if !modal_open {
+            // Windows File Explorer address bar shortcuts (`Ctrl+L`, `Alt+D`, `F4`)
+            let mut focus_addr = false;
+            ctx.input_mut(|i| {
+                if i.consume_key(egui::Modifiers::COMMAND, egui::Key::L)
+                    || i.consume_key(egui::Modifiers::ALT, egui::Key::D)
+                    || (!ctx.wants_keyboard_input()
+                        && i.consume_key(egui::Modifiers::NONE, egui::Key::F4))
+                {
+                    focus_addr = true;
+                }
+            });
+            if focus_addr {
+                self.active_pane_mut().begin_address_edit();
+            }
+        }
 
         if !modal_open && !ctx.wants_keyboard_input() {
             let mut nav_up = false;
             let mut refresh = false;
+            let mut dual_move = false;
             let mut new_tab = false;
             let mut close_tab = false;
             let mut new_arch = false;
+            let mut open_remote = false;
             let mut del_sel = false;
 
             ctx.input_mut(|i| {
@@ -74,6 +100,9 @@ impl eframe::App for ZipCatApp {
                 }
                 if i.consume_key(egui::Modifiers::NONE, egui::Key::F5) {
                     refresh = true;
+                }
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::F6) {
+                    dual_move = true;
                 }
                 if i.consume_key(egui::Modifiers::COMMAND, egui::Key::T) {
                     new_tab = true;
@@ -84,18 +113,24 @@ impl eframe::App for ZipCatApp {
                 if i.consume_key(egui::Modifiers::COMMAND, egui::Key::N) {
                     new_arch = true;
                 }
+                if i.consume_key(egui::Modifiers::COMMAND, egui::Key::K) {
+                    open_remote = true;
+                }
                 if i.consume_key(egui::Modifiers::NONE, egui::Key::Delete) {
                     del_sel = true;
                 }
             });
 
+            let is_sec = self.prefs.dual_pane && self.secondary_focused;
             if nav_up {
-                self.active_pane_mut().navigate_up();
-                self.sync_inspector();
+                self.navigate_pane_up(is_sec);
             }
             if refresh {
-                self.active_pane_mut().refresh();
+                self.refresh_pane(is_sec);
                 self.sync_inspector();
+            }
+            if dual_move && self.prefs.dual_pane {
+                self.execute_dual_pane_transfer(is_sec, true);
             }
             if new_tab {
                 self.add_new_tab();
@@ -107,12 +142,15 @@ impl eframe::App for ZipCatApp {
             if new_arch {
                 self.open_compress_dialog_for_selection(false);
             }
+            if open_remote {
+                self.open_site_manager();
+            }
             if del_sel {
                 self.delete_selected_in_active_pane();
             }
         }
 
-        // Bonus convenience: dropping files/archives from Windows Explorer still works!
+        // Drag-and-drop files/archives from Windows Explorer into Local, Archive, or Remote pane
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -121,7 +159,23 @@ impl eframe::App for ZipCatApp {
                 .collect()
         });
         if !dropped.is_empty() {
-            if dropped.len() == 1 && dropped[0].is_dir() {
+            if let PaneLocation::Remote {
+                session_id,
+                remote_dir,
+                ..
+            } = &self.active_pane().location
+            {
+                if let Some(conn) = self.net.get_connection(*session_id) {
+                    let dst = remote_dir.clone();
+                    self.prefs.show_transfer_drawer = true;
+                    self.net.transfers.enqueue(TransferRequest::Upload {
+                        conn,
+                        local_paths: dropped,
+                        remote_dest_dir: dst,
+                        conflict: self.prefs.transfer_conflict_policy,
+                    });
+                }
+            } else if dropped.len() == 1 && dropped[0].is_dir() {
                 self.active_pane_mut()
                     .navigate_local(dropped[0].clone(), true);
                 self.sync_inspector();
@@ -149,6 +203,7 @@ impl eframe::App for ZipCatApp {
         chrome::render_titlebar(ctx, self, &palette);
         chrome::render_action_ribbon(ctx, self, &palette);
         chrome::render_statusbar(ctx, self, &palette);
+        transfer_ui::render_transfer_drawer(ctx, self, &palette);
         chrome::render_sidebar(ctx, self, &palette);
         inspector_ui::render_inspector(ctx, self, &palette);
         pane_ui::render_workspace(ctx, self, &palette);

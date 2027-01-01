@@ -1,36 +1,54 @@
-//! Clean, spacious, dynamically responsive 7-Zip-style File & Archive Explorer workspace:
-//! - Contextual Archive Info Strip (shown cleanly only when browsing inside an archive)
-//! - Live Multi-Threaded Transfer Progress Banner
-//! - Single / Dual-Pane Explorer tables with user-resizable columns, pixel-aligned headers
-//!   and cells, comfortable horizontal spacing, and dynamic responsive column adaptation.
+//! Clean, spacious, dynamically responsive 7-Zip + Windows-File-Explorer workspace:
+//! - Windows-Explorer-style hybrid Address Bar (clickable breadcrumb path segments + click
+//!   blank area / `Ctrl+L` / `Alt+D` to edit full path or `sftp://`, `ftps://`, `ftp://` URI)
+//! - Remote Server Connection Strip with **Unencrypted FTP Warning Icon**, one-click
+//!   **Open in Both Panes**, and **Instant Server-Side Copy / Move (`⚡`)** when both Dual-Pane
+//!   views share the same remote server
+//! - Single / Dual-Pane Explorer tables (`Local`, `Archive`, `Remote`, and `RemoteArchive`).
 
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Id, Layout, Margin, Pos2, Rect, RichText, Sense,
-    Stroke, TextureHandle, TextureOptions, Ui, Vec2,
+    Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2,
 };
 use egui_extras::{Column, TableBuilder};
 use zipcat_core::ArchiveFormat;
 use zipcat_core::fs_nav::format_bytes;
+use zipcat_net::{RemoteEntry, SessionId};
 
 use crate::logo;
 use crate::state::{
-    ExplorerPane, HistoryEntry, PaneLocation, SortCol, ZipCatApp, reveal_in_explorer,
+    ExplorerPane, HistoryEntry, PaneLocation, RemoteMkdirModalState, SortCol, ZipCatApp,
+    reveal_in_explorer,
 };
-use crate::theme::{self, ACCENT, ACCENT_BTN, BLUE, GREEN, PURPLE, Palette, icon};
+use crate::theme::{self, ACCENT, ACCENT_BTN, BLUE, GREEN, PURPLE, Palette, WARN, icon};
 
-/// Uniform horizontal padding applied identically to every header cell and body cell
-/// so left-aligned labels and right-aligned tabular numbers line up on exact vertical axes.
 const CELL_PAD_X: i8 = 12;
 const HEADER_HEIGHT: f32 = 32.0;
 const ROW_HEIGHT: f32 = 32.0;
 
 enum PaneAction {
     FocusThisPane,
+    SubmitAddress(String),
     EnterLocalDir(PathBuf),
     EnterArchive(PathBuf),
     SetArchiveSubpath(String),
+    EnterRemoteDir {
+        session_id: SessionId,
+        remote_dir: String,
+    },
+    EnterRemoteZip {
+        session_id: SessionId,
+        remote_zip_path: String,
+        remote_zip_size: u64,
+    },
+    CloneRemoteToOtherPane,
+    PromptRemoteMkdir {
+        session_id: SessionId,
+        parent_dir: String,
+    },
+    DisconnectRemote,
     GoUp,
     GoBack,
     GoForward,
@@ -40,9 +58,19 @@ enum PaneAction {
     OpenEncrypt,
     TestArchive,
     DeleteSelected,
-    DualTransferToOther,
+    DualTransferCopy,
+    DualTransferMove,
     RevealOnDisk(PathBuf),
     CopyText(String),
+}
+
+#[derive(Clone)]
+struct DualTransferContext {
+    copy_label: String,
+    copy_tip: String,
+    move_label: Option<String>,
+    move_tip: String,
+    same_server_instant: bool,
 }
 
 pub fn render_workspace(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
@@ -55,21 +83,20 @@ pub fn render_workspace(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
 
-            // 0. One-Click Default Archive Handler Prompt Banner (shown until set or dismissed)
+            // 0. One-Click Default Archive Handler Prompt Banner
             if !app.is_default_handler && !app.prefs.dismissed_default_app_prompt {
                 render_default_handler_prompt(ui, app, p);
             }
 
-            // 1. Archive Info Strip — shown only when the active pane is inside an archive
-            //    so local folder browsing stays ultra-clean without duplicate path headers.
+            // 1. Archive Info Strip (when browsing inside a local or remote archive)
             if app.active_pane().is_in_archive() {
                 render_archive_info_strip(ui, app, p);
             }
 
-            // 2. Live Multi-Threaded Job Progress Banner (when active)
+            // 2. Live Multi-Threaded Archive Job Progress Banner (when active)
             render_job_banner(ui, app, p);
 
-            // 3. Single-Pane or Dual-Pane File & Archive Explorer
+            // 3. Single-Pane or Dual-Pane File, Archive & Network Explorer
             let avail_h = ui.available_height().max(120.0);
             let show_grid = false;
             let filter = app.filter.trim().to_ascii_lowercase();
@@ -77,11 +104,22 @@ pub fn render_workspace(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
             if app.prefs.dual_pane {
                 let total_w = ui.available_width();
                 let gap = 12.0;
-                let left_w = ((total_w - gap) * 0.48).max(260.0);
+                let left_w = ((total_w - gap) * 0.495).max(260.0);
                 let right_w = (total_w - gap - left_w).max(260.0);
 
-                let left_is_arch = app.secondary_pane.is_in_archive();
-                let right_is_arch = app.tabs[app.active_tab].is_in_archive();
+                let same_server = app.both_panes_on_same_server();
+                let left_ctx = compute_dual_context(
+                    &app.secondary_pane.location,
+                    &app.tabs[app.active_tab].location,
+                    true,
+                    same_server,
+                );
+                let right_ctx = compute_dual_context(
+                    &app.tabs[app.active_tab].location,
+                    &app.secondary_pane.location,
+                    false,
+                    same_server,
+                );
 
                 let mut left_actions = Vec::new();
                 let mut right_actions = Vec::new();
@@ -93,19 +131,16 @@ pub fn render_workspace(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                         Vec2::new(left_w, avail_h),
                         Layout::top_down(Align::Min),
                         |ui| {
-                            let dual_btn = if !left_is_arch && right_is_arch {
-                                Some("Add →")
-                            } else {
-                                None
-                            };
                             render_single_pane(
                                 ui,
                                 "secondary_pane",
                                 &mut app.secondary_pane,
                                 app.secondary_focused,
+                                true,
+                                same_server,
                                 show_grid,
                                 &filter,
-                                dual_btn,
+                                left_ctx.as_ref(),
                                 p,
                                 &mut left_actions,
                             );
@@ -116,20 +151,17 @@ pub fn render_workspace(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                         Vec2::new(right_w, avail_h),
                         Layout::top_down(Align::Min),
                         |ui| {
-                            let dual_btn = if !right_is_arch && left_is_arch {
-                                Some("← Add")
-                            } else {
-                                None
-                            };
                             let active_idx = app.active_tab;
                             render_single_pane(
                                 ui,
                                 "primary_pane",
                                 &mut app.tabs[active_idx],
                                 !app.secondary_focused,
+                                true,
+                                same_server,
                                 show_grid,
                                 &filter,
-                                dual_btn,
+                                right_ctx.as_ref(),
                                 p,
                                 &mut right_actions,
                             );
@@ -155,6 +187,8 @@ pub fn render_workspace(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                             "primary_pane",
                             &mut app.tabs[active_idx],
                             true,
+                            false,
+                            false,
                             show_grid,
                             &filter,
                             None,
@@ -168,6 +202,130 @@ pub fn render_workspace(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                 }
             }
         });
+}
+
+fn compute_dual_context(
+    src: &PaneLocation,
+    dst: &PaneLocation,
+    is_left: bool,
+    same_server: bool,
+) -> Option<DualTransferContext> {
+    let arrow = if is_left { "→" } else { "←" };
+    match (src, dst) {
+        (PaneLocation::Remote { .. }, PaneLocation::Remote { .. }) if same_server => {
+            Some(DualTransferContext {
+                copy_label: if is_left {
+                    format!("⚡ Copy {arrow}")
+                } else {
+                    format!("{arrow} ⚡ Copy")
+                },
+                copy_tip: "Instant Server-Side Copy on remote host (zero local download/upload)"
+                    .into(),
+                move_label: Some(if is_left {
+                    format!("⚡ Move {arrow}")
+                } else {
+                    format!("{arrow} ⚡ Move")
+                }),
+                move_tip: "Instant Server-Side Move on remote host (atomic rename, zero network bytes)"
+                    .into(),
+                same_server_instant: true,
+            })
+        }
+        (PaneLocation::Remote { .. }, PaneLocation::Remote { .. }) => Some(DualTransferContext {
+            copy_label: if is_left {
+                format!("Relay {arrow}")
+            } else {
+                format!("{arrow} Relay")
+            },
+            copy_tip: "Stream selected items directly in RAM to the other server".into(),
+            move_label: None,
+            move_tip: String::new(),
+            same_server_instant: false,
+        }),
+        (PaneLocation::Local { .. }, PaneLocation::Remote { .. }) => Some(DualTransferContext {
+            copy_label: if is_left {
+                format!("↑ Upload {arrow}")
+            } else {
+                format!("{arrow} ↑ Upload")
+            },
+            copy_tip: "Multi-threaded upload of selected local files to remote server (F5)".into(),
+            move_label: None,
+            move_tip: String::new(),
+            same_server_instant: false,
+        }),
+        (PaneLocation::Remote { .. }, PaneLocation::Local { .. }) => Some(DualTransferContext {
+            copy_label: if is_left {
+                format!("↓ Download {arrow}")
+            } else {
+                format!("{arrow} ↓ Download")
+            },
+            copy_tip: "Multi-threaded download of selected remote files to local folder (F5)".into(),
+            move_label: None,
+            move_tip: String::new(),
+            same_server_instant: false,
+        }),
+        (PaneLocation::Archive { .. }, PaneLocation::Remote { .. }) => Some(DualTransferContext {
+            copy_label: if is_left {
+                format!("Stream {arrow}")
+            } else {
+                format!("{arrow} Stream")
+            },
+            copy_tip: "Extract & upload directly to remote server with zero temporary disk files"
+                .into(),
+            move_label: None,
+            move_tip: String::new(),
+            same_server_instant: false,
+        }),
+        (PaneLocation::Remote { .. }, PaneLocation::Archive { .. }) => Some(DualTransferContext {
+            copy_label: if is_left {
+                format!("Pack {arrow}")
+            } else {
+                format!("{arrow} Pack")
+            },
+            copy_tip: "Download & pack selected remote files into the other pane's archive".into(),
+            move_label: None,
+            move_tip: String::new(),
+            same_server_instant: false,
+        }),
+        (PaneLocation::Local { .. }, PaneLocation::Archive { .. }) => Some(DualTransferContext {
+            copy_label: if is_left {
+                format!("Add {arrow}")
+            } else {
+                format!("{arrow} Add")
+            },
+            copy_tip: "Pack selected local files directly into the other pane's archive".into(),
+            move_label: None,
+            move_tip: String::new(),
+            same_server_instant: false,
+        }),
+        (PaneLocation::Archive { .. }, PaneLocation::Local { .. }) => Some(DualTransferContext {
+            copy_label: if is_left {
+                format!("Extract {arrow}")
+            } else {
+                format!("{arrow} Extract")
+            },
+            copy_tip: "Extract archive into the other pane's local folder".into(),
+            move_label: None,
+            move_tip: String::new(),
+            same_server_instant: false,
+        }),
+        (PaneLocation::Local { .. }, PaneLocation::Local { .. }) => Some(DualTransferContext {
+            copy_label: if is_left {
+                format!("Copy {arrow}")
+            } else {
+                format!("{arrow} Copy")
+            },
+            copy_tip: "Copy selected files to the other pane".into(),
+            move_label: Some(if is_left {
+                format!("Move {arrow}")
+            } else {
+                format!("{arrow} Move")
+            }),
+            move_tip: "Move selected files to the other pane".into(),
+            same_server_instant: false,
+        }),
+        _ => None,
+    }
 }
 
 fn render_default_handler_prompt(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
@@ -184,7 +342,6 @@ fn render_default_handler_prompt(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) 
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
 
-                // Live preview of ZipCat's custom Zipped Folder filetype icon
                 let arch_ico_id = Id::new("zipcat-archive-filetype-tex");
                 let arch_tex = ui
                     .data(|d| d.get_temp::<TextureHandle>(arch_ico_id))
@@ -243,11 +400,17 @@ fn render_default_handler_prompt(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) 
 }
 
 fn render_archive_info_strip(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
-    let PaneLocation::Archive { summary, .. } = &app.active_pane().location else {
-        return;
+    let (summary, is_remote_zip) = match &app.active_pane().location {
+        PaneLocation::Archive { summary, .. } => (summary.clone(), false),
+        PaneLocation::RemoteArchive { summary, .. } => (summary.clone(), true),
+        _ => return,
     };
 
-    let format_badge = summary.format.short_badge();
+    let format_badge = if is_remote_zip {
+        "Remote ZIP · Sparse Range Stream"
+    } else {
+        summary.format.short_badge()
+    };
     let packed_str = format_bytes(summary.total_packed);
     let ratio_str = format!(
         "({:.1}% of {})",
@@ -283,45 +446,47 @@ fn render_archive_info_strip(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
             );
             ui.label(RichText::new(ratio_str).size(12.0).color(p.text_weak));
 
-            ui.add_space(6.0);
-            let (shield_fill, shield_fg, shield_txt) = if encrypted {
-                (
-                    PURPLE.gamma_multiply(0.16),
-                    PURPLE,
-                    if headers_encrypted {
-                        "AES-256 · Filenames Encrypted"
-                    } else {
-                        "AES-256 · Data Encrypted"
-                    },
-                )
-            } else {
-                (p.faint_bg, p.text_weak, "Unencrypted · Lock…")
-            };
+            if !is_remote_zip {
+                ui.add_space(6.0);
+                let (shield_fill, shield_fg, shield_txt) = if encrypted {
+                    (
+                        PURPLE.gamma_multiply(0.16),
+                        PURPLE,
+                        if headers_encrypted {
+                            "AES-256 · Filenames Encrypted"
+                        } else {
+                            "AES-256 · Data Encrypted"
+                        },
+                    )
+                } else {
+                    (p.faint_bg, p.text_weak, "Unencrypted · Lock…")
+                };
 
-            let shield_resp = egui::Frame::new()
-                .fill(shield_fill)
-                .corner_radius(theme::CONTROL_RADIUS)
-                .inner_margin(Margin::symmetric(8, 2))
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    let g = if encrypted { icon::LOCK } else { icon::UNLOCK };
-                    ui.label(theme::icon_text(ui, g, "🔒", 11.0, shield_fg));
-                    ui.label(RichText::new(shield_txt).size(11.5).strong().color(shield_fg));
-                })
-                .response
-                .interact(Sense::click());
-            if shield_resp
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Configure AES-256 archive & filename encryption")
-                .clicked()
-            {
-                click_encrypt = true;
+                let shield_resp = egui::Frame::new()
+                    .fill(shield_fill)
+                    .corner_radius(theme::CONTROL_RADIUS)
+                    .inner_margin(Margin::symmetric(8, 2))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        let g = if encrypted { icon::LOCK } else { icon::UNLOCK };
+                        ui.label(theme::icon_text(ui, g, "🔒", 11.0, shield_fg));
+                        ui.label(RichText::new(shield_txt).size(11.5).strong().color(shield_fg));
+                    })
+                    .response
+                    .interact(Sense::click());
+                if shield_resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Configure AES-256 archive & filename encryption")
+                    .clicked()
+                {
+                    click_encrypt = true;
+                }
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .small_button(RichText::new("↑ Exit Archive").size(11.5))
-                    .on_hover_text("Step back out to the parent folder on disk")
+                    .on_hover_text("Step back out to the parent folder")
                     .clicked()
                 {
                     click_exit_archive = true;
@@ -333,17 +498,31 @@ fn render_archive_info_strip(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
     if click_encrypt {
         app.open_encrypt_dialog();
     }
-    if click_exit_archive
-        && let PaneLocation::Archive { archive_path, .. } = &app.active_pane().location
-        && let Some(parent) = archive_path.parent().map(Path::to_path_buf)
-    {
-        let focus_name = archive_path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned());
-        let pane = app.active_pane_mut();
-        pane.navigate_local(parent, true);
-        pane.focused = focus_name;
-        app.sync_inspector();
+    if click_exit_archive {
+        let is_sec = app.prefs.dual_pane && app.secondary_focused;
+        match &app.active_pane().location {
+            PaneLocation::Archive { archive_path, .. } => {
+                if let Some(parent) = archive_path.parent().map(Path::to_path_buf) {
+                    let focus_name = archive_path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned());
+                    let pane = app.active_pane_mut();
+                    pane.navigate_local(parent, true);
+                    pane.focused = focus_name;
+                    app.sync_inspector();
+                }
+            }
+            PaneLocation::RemoteArchive {
+                session_id,
+                parent_remote_dir,
+                ..
+            } => {
+                let sid = *session_id;
+                let pdir = parent_remote_dir.clone();
+                app.navigate_remote_dir(sid, pdir, is_sec, true);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -407,9 +586,11 @@ fn render_single_pane(
     pane_id: &str,
     pane: &mut ExplorerPane,
     is_focused_pane: bool,
+    is_dual_pane_mode: bool,
+    same_server_both_panes: bool,
     show_grid: bool,
     filter: &str,
-    dual_transfer_label: Option<&str>,
+    dual_ctx: Option<&DualTransferContext>,
     p: &Palette,
     actions: &mut Vec<PaneAction>,
 ) {
@@ -429,18 +610,31 @@ fn render_single_pane(
             ui.set_height(ui.available_height());
             ui.spacing_mut().item_spacing = Vec2::ZERO;
 
-            // Top Breadcrumb & Address Bar (`faint-bg`)
-            render_breadcrumb_bar(ui, pane_id, pane, dual_transfer_label, p, actions);
+            // 1. Windows-File-Explorer-style Navigation & Address Bar
+            render_explorer_address_bar(ui, pane_id, pane, dual_ctx, p, actions);
 
-            // Hairline divider below breadcrumb bar
+            // 2. Remote Server Connection Bar (shown when connected to SFTP/SSH/FTPS/FTP)
+            if pane.is_remote() {
+                let w = ui.available_width();
+                let (div0, _) = ui.allocate_exact_size(Vec2::new(w, 1.0), Sense::hover());
+                ui.painter().rect_filled(div0, 0.0, p.border_surf);
+                render_remote_connection_strip(
+                    ui,
+                    pane,
+                    is_dual_pane_mode,
+                    same_server_both_panes,
+                    p,
+                    actions,
+                );
+            }
+
+            // Hairline divider above table
             let w = ui.available_width();
             let (div, _) = ui.allocate_exact_size(Vec2::new(w, 1.0), Sense::hover());
             ui.painter().rect_filled(div, 0.0, p.border_surf);
 
-            // File & Archive Table
+            // 3. File, Archive, or Remote Explorer Table
             ui.push_id(pane_id, |ui| {
-                // Configure subtle column resize divider strokes so draggable column borders
-                // feel crisp and visible on hover without cluttering the table.
                 ui.visuals_mut().widgets.noninteractive.bg_stroke = Stroke::new(
                     1.0_f32,
                     p.border_surf
@@ -452,21 +646,30 @@ fn render_single_pane(
 
                 match &pane.location {
                     PaneLocation::Local { .. } => {
-                        render_local_table(ui, pane, show_grid, filter, p, actions);
+                        render_local_table(ui, pane, show_grid, filter, dual_ctx, p, actions);
                     }
-                    PaneLocation::Archive { .. } => {
-                        render_archive_table(ui, pane, show_grid, filter, p, actions);
+                    PaneLocation::Archive { .. } | PaneLocation::RemoteArchive { .. } => {
+                        render_archive_table(ui, pane, show_grid, filter, dual_ctx, p, actions);
+                    }
+                    PaneLocation::Remote { .. } => {
+                        render_remote_table(ui, pane, show_grid, filter, dual_ctx, p, actions);
                     }
                 }
             });
         });
 }
 
-fn render_breadcrumb_bar(
+/// Windows File Explorer-style hybrid Navigation & Working Address Bar:
+/// - Left: Back, Forward, Up buttons
+/// - Center: Framed Address Box displaying the current path/URI with clickable segments
+///   AND click-blank-space / `[✎]` / `Ctrl+L` / `Alt+D` to edit the full path or enter
+///   `sftp://`, `ssh://`, `ftps://`, `ftp://`, `%APPDATA%`, or `C:\...`
+/// - Right: Refresh + Contextual Dual-Pane Transfer buttons (`⚡ Copy`, `⚡ Move`, `↑ Upload`, `↓ Download`)
+fn render_explorer_address_bar(
     ui: &mut Ui,
     pane_id: &str,
     pane: &mut ExplorerPane,
-    dual_transfer_label: Option<&str>,
+    dual_ctx: Option<&DualTransferContext>,
     p: &Palette,
     actions: &mut Vec<PaneAction>,
 ) {
@@ -478,11 +681,11 @@ fn render_breadcrumb_bar(
             sw: 0,
             se: 0,
         })
-        .inner_margin(Margin::symmetric(10, 6))
+        .inner_margin(Margin::symmetric(8, 5))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().item_spacing.x = 3.0;
 
                 if nav_icon_btn(ui, !pane.back_stack.is_empty(), icon::BACK, "←", "Back", p)
                     .clicked()
@@ -514,54 +717,327 @@ fn render_breadcrumb_bar(
                     actions.push(PaneAction::GoUp);
                 }
 
-                ui.add_space(6.0);
+                ui.add_space(4.0);
 
-                if pane.editing_address {
-                    let edit_id = Id::new((pane_id, "addr_edit"));
-                    let resp = ui.add_sized(
-                        [(ui.available_width() - 95.0).max(120.0), 24.0],
-                        egui::TextEdit::singleline(&mut pane.address_input).id(edit_id),
-                    );
-                    if resp.lost_focus() {
-                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            let typed = PathBuf::from(pane.address_input.trim());
-                            if typed.is_dir() {
-                                actions.push(PaneAction::EnterLocalDir(typed));
-                            } else if typed.is_file() && ArchiveFormat::from_path(&typed).is_some()
+                // Reserve space on the right for Refresh + optional Dual-Pane Copy/Move buttons
+                let mut right_reserve = 32.0;
+                if let Some(dc) = dual_ctx {
+                    right_reserve += 84.0;
+                    if dc.move_label.is_some() {
+                        right_reserve += 82.0;
+                    }
+                }
+                let addr_w = (ui.available_width() - right_reserve).max(120.0);
+
+                // Framed Windows-Explorer Address Box
+                let addr_stroke = if pane.editing_address {
+                    Stroke::new(1.25_f32, ACCENT)
+                } else if pane.is_unencrypted_remote() {
+                    Stroke::new(1.0_f32, WARN.gamma_multiply(0.85))
+                } else {
+                    Stroke::new(1.0_f32, p.border_ctrl)
+                };
+
+                egui::Frame::new()
+                    .fill(p.input_bg)
+                    .stroke(addr_stroke)
+                    .corner_radius(theme::CONTROL_RADIUS)
+                    .inner_margin(Margin::symmetric(8, 3))
+                    .show(ui, |ui| {
+                        ui.set_width((addr_w - 18.0).max(96.0));
+                        ui.set_height(22.0);
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+
+                            // Leading Location / Security Icon
+                            draw_address_leading_icon(ui, pane, p);
+
+                            if pane.editing_address {
+                                let edit_id = Id::new((pane_id, "explorer_addr_input"));
+                                let text_w = (ui.available_width() - 4.0).max(60.0);
+                                let out = egui::TextEdit::singleline(&mut pane.address_input)
+                                    .id(edit_id)
+                                    .frame(false)
+                                    .desired_width(text_w)
+                                    .font(FontId::proportional(12.4))
+                                    .hint_text(
+                                        "Enter path (C:\\...) or remote URI (sftp://user@host/path)…",
+                                    )
+                                    .show(ui);
+
+                                if pane.focus_address_next_frame {
+                                    pane.focus_address_next_frame = false;
+                                    out.response.request_focus();
+                                    let mut state = out.state;
+                                    let end = pane.address_input.chars().count();
+                                    state.cursor.set_char_range(Some(
+                                        egui::text::CCursorRange::two(
+                                            egui::text::CCursor::new(0),
+                                            egui::text::CCursor::new(end),
+                                        ),
+                                    ));
+                                    state.store(ui.ctx(), out.response.id);
+                                }
+
+                                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                                if esc {
+                                    pane.editing_address = false;
+                                    pane.address_input = pane.display_address();
+                                } else if enter {
+                                    let submitted = pane.address_input.clone();
+                                    pane.editing_address = false;
+                                    actions.push(PaneAction::FocusThisPane);
+                                    actions.push(PaneAction::SubmitAddress(submitted));
+                                } else if out.response.lost_focus() {
+                                    pane.editing_address = false;
+                                    pane.address_input = pane.display_address();
+                                }
+                            } else {
+                                // Interactive breadcrumb segments + click blank area to edit full path!
+                                render_breadcrumbs_crumbs(ui, pane, p, actions);
+
+                                // Remaining blank space inside the address box acts just like
+                                // Windows File Explorer: clicking anywhere in it edits the full path!
+                                let rem_w = (ui.available_width() - 24.0).max(8.0);
+                                let (blank_rect, blank_resp) = ui.allocate_exact_size(
+                                    Vec2::new(rem_w, 20.0),
+                                    Sense::click(),
+                                );
+                                let _ = blank_rect;
+                                if blank_resp
+                                    .on_hover_cursor(egui::CursorIcon::Text)
+                                    .on_hover_text(format!(
+                                        "{}\nClick to edit path or type sftp://, ftps://, ftp:// URI (Ctrl+L / Alt+D)",
+                                        pane.display_address()
+                                    ))
+                                    .clicked()
+                                {
+                                    actions.push(PaneAction::FocusThisPane);
+                                    pane.begin_address_edit();
+                                }
+
+                                // Subtle right-edge edit button inside the address box
+                                let edit_btn = egui::Button::new(theme::icon_text(
+                                    ui,
+                                    icon::EDIT,
+                                    "✎",
+                                    10.5,
+                                    p.text_weak,
+                                ))
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::NONE)
+                                .min_size(Vec2::new(20.0, 20.0));
+                                if ui
+                                    .add(edit_btn)
+                                    .on_hover_text("Edit full path or enter network URI (Ctrl+L)")
+                                    .clicked()
+                                {
+                                    actions.push(PaneAction::FocusThisPane);
+                                    pane.begin_address_edit();
+                                }
+                            }
+                        });
+                    });
+
+                // Right-side Refresh & Dual-Pane Transfer controls
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+
+                    if let Some(dc) = dual_ctx {
+                        if let Some(mv_lbl) = &dc.move_label {
+                            let mv_col = if dc.same_server_instant {
+                                GREEN
+                            } else {
+                                p.text_secondary
+                            };
+                            if ui
+                                .small_button(RichText::new(mv_lbl).size(11.5).strong().color(mv_col))
+                                .on_hover_text(&dc.move_tip)
+                                .clicked()
                             {
-                                actions.push(PaneAction::EnterArchive(typed));
+                                actions.push(PaneAction::DualTransferMove);
                             }
                         }
-                        pane.editing_address = false;
-                    }
-                } else {
-                    render_breadcrumbs_crumbs(ui, pane, p, actions);
-                }
 
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-
-                    if let Some(lbl) = dual_transfer_label
-                        && ui
-                            .small_button(RichText::new(lbl).strong().color(p.accent_text))
-                            .on_hover_text(
-                                "Pack selected local files directly into the other pane's archive",
+                        let cp_col = if dc.same_server_instant {
+                            ACCENT
+                        } else {
+                            p.accent_text
+                        };
+                        if ui
+                            .small_button(
+                                RichText::new(&dc.copy_label)
+                                    .size(11.5)
+                                    .strong()
+                                    .color(cp_col),
                             )
+                            .on_hover_text(&dc.copy_tip)
                             .clicked()
-                    {
-                        actions.push(PaneAction::DualTransferToOther);
+                        {
+                            actions.push(PaneAction::DualTransferCopy);
+                        }
                     }
 
                     if nav_icon_btn(ui, true, icon::REFRESH, "↻", "Refresh (F5)", p).clicked() {
                         actions.push(PaneAction::Refresh);
                     }
+                });
+            });
+        });
+}
+
+fn draw_address_leading_icon(ui: &mut Ui, pane: &ExplorerPane, _p: &Palette) {
+    if pane.is_unencrypted_remote() {
+        let lbl = ui.label(theme::icon_text(ui, icon::WARNING, "⚠", 12.5, WARN));
+        lbl.on_hover_text(
+            "WARNING: Unencrypted plain FTP connection.\nCredentials and transferred files are not encrypted in transit.",
+        );
+    } else if pane.is_remote() {
+        let lbl = ui.label(theme::icon_text(ui, icon::LOCK, "🔒", 11.8, GREEN));
+        lbl.on_hover_text("Encrypted network connection (SSH2 / TLS)");
+    } else if pane.is_encrypted_archive() {
+        ui.label(theme::icon_text(ui, icon::LOCK, "🔒", 11.8, PURPLE));
+    } else if pane.is_in_archive() {
+        ui.label(theme::icon_text(ui, icon::ARCHIVE, "📦", 11.8, ACCENT));
+    } else {
+        ui.label(theme::icon_text(
+            ui,
+            icon::FOLDER,
+            "📁",
+            12.0,
+            Color32::from_rgb(235, 179, 68),
+        ));
+    }
+    ui.add_space(2.0);
+}
+
+fn render_remote_connection_strip(
+    ui: &mut Ui,
+    pane: &ExplorerPane,
+    is_dual_pane_mode: bool,
+    same_server_both_panes: bool,
+    p: &Palette,
+    actions: &mut Vec<PaneAction>,
+) {
+    let (session_id, site, cur_dir, loading) = match &pane.location {
+        PaneLocation::Remote {
+            session_id,
+            site,
+            remote_dir,
+            loading,
+            ..
+        } => (*session_id, site, remote_dir.as_str(), *loading),
+        PaneLocation::RemoteArchive {
+            session_id,
+            site,
+            parent_remote_dir,
+            ..
+        } => (*session_id, site, parent_remote_dir.as_str(), false),
+        _ => return,
+    };
+
+    let is_encrypted = site.protocol.is_encrypted();
+    let strip_bg = if is_encrypted {
+        p.extreme_bg
+    } else {
+        WARN.gamma_multiply(0.11)
+    };
+
+    egui::Frame::new()
+        .fill(strip_bg)
+        .inner_margin(Margin::symmetric(10, 4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.0;
+
+                if is_encrypted {
+                    theme::status_dot(ui, GREEN);
+                    ui.label(
+                        RichText::new(site.protocol.short_badge())
+                            .size(11.3)
+                            .strong()
+                            .color(GREEN),
+                    );
+                } else {
+                    ui.label(theme::icon_text(ui, icon::WARNING, "⚠", 12.0, WARN));
+                    ui.label(
+                        RichText::new("Unencrypted FTP (Cleartext)")
+                            .size(11.4)
+                            .strong()
+                            .color(WARN),
+                    )
+                    .on_hover_text(
+                        "This FTP session is not encrypted. Switch to SFTP or FTPS for encrypted transport.",
+                    );
+                }
+
+                ui.label(RichText::new("·").color(p.text_weak));
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(site.display_title())
+                            .size(11.5)
+                            .strong()
+                            .color(p.text_primary),
+                    )
+                    .truncate(),
+                );
+
+                if same_server_both_panes {
+                    egui::Frame::new()
+                        .fill(ACCENT.gamma_multiply(0.15))
+                        .corner_radius(CornerRadius::same(3))
+                        .inner_margin(Margin::symmetric(6, 1))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new("⚡ Same-Server Instant Copy/Move")
+                                    .size(10.8)
+                                    .strong()
+                                    .color(p.accent_text),
+                            );
+                        });
+                } else if loading {
+                    ui.label(RichText::new("Loading…").size(11.2).color(ACCENT));
+                }
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
 
                     if ui
-                        .small_button(RichText::new("Path").size(11.0).color(p.text_weak))
-                        .on_hover_text("Edit folder or archive path")
+                        .small_button(RichText::new("Disconnect").size(11.0).color(theme::BAD))
+                        .on_hover_text("Close this pane's remote view and return to local disk")
                         .clicked()
                     {
-                        pane.editing_address = true;
+                        actions.push(PaneAction::DisconnectRemote);
+                    }
+
+                    if session_id > 0
+                        && ui
+                            .small_button(RichText::new("+ Folder").size(11.0))
+                            .on_hover_text("Create a new directory on the remote server")
+                            .clicked()
+                    {
+                        actions.push(PaneAction::PromptRemoteMkdir {
+                            session_id,
+                            parent_dir: cur_dir.to_owned(),
+                        });
+                    }
+
+                    if session_id > 0 && (!is_dual_pane_mode || !same_server_both_panes)
+                        && ui
+                            .small_button(
+                                RichText::new("⇄ Open in Both Panes")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(p.accent_text),
+                            )
+                            .on_hover_text(
+                                "Mount this same remote server in the opposite pane for instant server-side Copy & Move",
+                            )
+                            .clicked()
+                    {
+                        actions.push(PaneAction::CloneRemoteToOtherPane);
                     }
                 });
             });
@@ -610,16 +1086,16 @@ fn render_breadcrumbs_crumbs(
             }
             segments.reverse();
 
-            let max_crumbs = if ui.available_width() < 420.0 { 3 } else { 5 };
+            let max_crumbs = if ui.available_width() < 360.0 { 3 } else { 5 };
             let start = segments.len().saturating_sub(max_crumbs);
             if start > 0 {
-                ui.label(RichText::new("… ▸").size(11.5).color(p.text_weak));
+                ui.label(RichText::new("… ▸").size(11.3).color(p.text_weak));
             }
             for (idx, (label, target_path)) in segments.iter().enumerate().skip(start) {
                 let is_last = idx + 1 == segments.len();
                 let btn = egui::Button::new(
                     RichText::new(label)
-                        .size(12.3)
+                        .size(12.2)
                         .strong()
                         .color(if is_last {
                             p.text_primary
@@ -636,7 +1112,7 @@ fn render_breadcrumbs_crumbs(
                     }
                 }
                 if !is_last {
-                    ui.label(RichText::new("▸").size(11.0).color(p.text_weak));
+                    ui.label(RichText::new("▸").size(10.8).color(p.text_weak));
                 }
             }
         }
@@ -651,7 +1127,7 @@ fn render_breadcrumbs_crumbs(
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| parent_dir.display().to_string());
                 let p_btn =
-                    egui::Button::new(RichText::new(parent_name).size(12.0).color(p.text_weak))
+                    egui::Button::new(RichText::new(parent_name).size(11.8).color(p.text_weak))
                         .fill(Color32::TRANSPARENT)
                         .stroke(Stroke::NONE);
                 if ui
@@ -662,57 +1138,155 @@ fn render_breadcrumbs_crumbs(
                     actions.push(PaneAction::FocusThisPane);
                     actions.push(PaneAction::EnterLocalDir(parent_dir.to_path_buf()));
                 }
-                ui.label(RichText::new("▸").size(11.0).color(p.text_weak));
+                ui.label(RichText::new("▸").size(10.8).color(p.text_weak));
             }
 
             let arch_name = archive_path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "Archive".into());
-            let at_root = subpath.is_empty();
+            render_subpath_crumbs(ui, &arch_name, subpath, p, actions);
+        }
+        PaneLocation::Remote {
+            session_id,
+            site,
+            remote_dir,
+            ..
+        } => {
+            let host_root = format!("{}://{}", site.protocol.scheme(), site.host);
+            let at_root = remote_dir == "/";
             let root_btn = egui::Button::new(
-                RichText::new(arch_name)
-                    .size(12.3)
+                RichText::new(host_root)
+                    .size(12.0)
                     .strong()
-                    .color(if at_root { ACCENT } else { p.text_secondary }),
+                    .color(if at_root {
+                        p.text_primary
+                    } else {
+                        p.accent_text
+                    }),
             )
             .fill(Color32::TRANSPARENT)
             .stroke(Stroke::NONE);
             if ui.add(root_btn).clicked() {
                 actions.push(PaneAction::FocusThisPane);
-                if !at_root {
-                    actions.push(PaneAction::SetArchiveSubpath(String::new()));
+                if !at_root && *session_id > 0 {
+                    actions.push(PaneAction::EnterRemoteDir {
+                        session_id: *session_id,
+                        remote_dir: "/".into(),
+                    });
                 }
             }
 
-            if !at_root {
-                let parts: Vec<&str> = subpath.split('/').collect();
-                let mut acc = String::new();
-                for (i, part) in parts.iter().enumerate() {
-                    if !acc.is_empty() {
-                        acc.push('/');
-                    }
-                    acc.push_str(part);
-                    let is_last = i + 1 == parts.len();
-                    ui.label(RichText::new("▸").size(11.0).color(p.text_weak));
-                    let c_btn = egui::Button::new(
-                        RichText::new(*part)
-                            .size(12.3)
-                            .strong()
-                            .color(if is_last {
-                                p.text_primary
-                            } else {
-                                p.text_secondary
-                            }),
-                    )
-                    .fill(Color32::TRANSPARENT)
-                    .stroke(Stroke::NONE);
-                    let target = acc.clone();
-                    if ui.add(c_btn).clicked() && !is_last {
-                        actions.push(PaneAction::FocusThisPane);
-                        actions.push(PaneAction::SetArchiveSubpath(target));
-                    }
+            let parts: Vec<&str> = remote_dir.split('/').filter(|s| !s.is_empty()).collect();
+            let max_crumbs = if ui.available_width() < 340.0 { 2 } else { 4 };
+            let start = parts.len().saturating_sub(max_crumbs);
+            if start > 0 {
+                ui.label(RichText::new("▸ …").size(11.0).color(p.text_weak));
+            }
+            for (idx, seg) in parts.iter().enumerate().skip(start) {
+                let is_last = idx + 1 == parts.len();
+                let target_path = format!("/{}", parts[..=idx].join("/"));
+                ui.label(RichText::new("▸").size(10.8).color(p.text_weak));
+                let c_btn = egui::Button::new(
+                    RichText::new(*seg)
+                        .size(12.2)
+                        .strong()
+                        .color(if is_last {
+                            p.text_primary
+                        } else {
+                            p.text_secondary
+                        }),
+                )
+                .fill(Color32::TRANSPARENT)
+                .stroke(Stroke::NONE);
+                if ui.add(c_btn).clicked() && !is_last && *session_id > 0 {
+                    actions.push(PaneAction::FocusThisPane);
+                    actions.push(PaneAction::EnterRemoteDir {
+                        session_id: *session_id,
+                        remote_dir: target_path,
+                    });
                 }
+            }
+        }
+        PaneLocation::RemoteArchive {
+            session_id,
+            site,
+            parent_remote_dir,
+            remote_zip_path,
+            subpath,
+            ..
+        } => {
+            let host_lbl = format!("{}://{}", site.protocol.scheme(), site.host);
+            let h_btn = egui::Button::new(RichText::new(host_lbl).size(11.8).color(p.text_weak))
+                .fill(Color32::TRANSPARENT)
+                .stroke(Stroke::NONE);
+            if ui
+                .add(h_btn)
+                .on_hover_text("Return to parent remote directory")
+                .clicked()
+            {
+                actions.push(PaneAction::FocusThisPane);
+                actions.push(PaneAction::EnterRemoteDir {
+                    session_id: *session_id,
+                    remote_dir: parent_remote_dir.clone(),
+                });
+            }
+            ui.label(RichText::new("▸").size(10.8).color(p.text_weak));
+            let zip_name = remote_zip_path.rsplit('/').next().unwrap_or("archive.zip");
+            render_subpath_crumbs(ui, zip_name, subpath, p, actions);
+        }
+    }
+}
+
+fn render_subpath_crumbs(
+    ui: &mut Ui,
+    arch_name: &str,
+    subpath: &str,
+    p: &Palette,
+    actions: &mut Vec<PaneAction>,
+) {
+    let at_root = subpath.is_empty();
+    let root_btn = egui::Button::new(
+        RichText::new(arch_name)
+            .size(12.2)
+            .strong()
+            .color(if at_root { ACCENT } else { p.text_secondary }),
+    )
+    .fill(Color32::TRANSPARENT)
+    .stroke(Stroke::NONE);
+    if ui.add(root_btn).clicked() {
+        actions.push(PaneAction::FocusThisPane);
+        if !at_root {
+            actions.push(PaneAction::SetArchiveSubpath(String::new()));
+        }
+    }
+
+    if !at_root {
+        let parts: Vec<&str> = subpath.split('/').collect();
+        let mut acc = String::new();
+        for (i, part) in parts.iter().enumerate() {
+            if !acc.is_empty() {
+                acc.push('/');
+            }
+            acc.push_str(part);
+            let is_last = i + 1 == parts.len();
+            ui.label(RichText::new("▸").size(10.8).color(p.text_weak));
+            let c_btn = egui::Button::new(
+                RichText::new(*part)
+                    .size(12.2)
+                    .strong()
+                    .color(if is_last {
+                        p.text_primary
+                    } else {
+                        p.text_secondary
+                    }),
+            )
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::NONE);
+            let target = acc.clone();
+            if ui.add(c_btn).clicked() && !is_last {
+                actions.push(PaneAction::FocusThisPane);
+                actions.push(PaneAction::SetArchiveSubpath(target));
             }
         }
     }
@@ -722,8 +1296,6 @@ fn render_breadcrumbs_crumbs(
 // Shared Pixel-Aligned Table Cell Helpers
 // ============================================================================
 
-/// Draw the bottom border of a header cell and position its label at the exact same
-/// `CELL_PAD_X` inset used by body cells.
 fn header_cell(
     ui: &mut Ui,
     label: &str,
@@ -777,8 +1349,6 @@ fn header_cell(
     }
 }
 
-/// Render a body cell with the exact `CELL_PAD_X` horizontal inset, vertical centering,
-/// and optional row separator line.
 fn body_cell(
     ui: &mut Ui,
     right_aligned: bool,
@@ -808,7 +1378,13 @@ fn body_cell(
         });
 }
 
-fn checkbox_cell(ui: &mut Ui, is_header: bool, show_grid: bool, p: &Palette, checked: &mut bool) -> bool {
+fn checkbox_cell(
+    ui: &mut Ui,
+    is_header: bool,
+    show_grid: bool,
+    p: &Palette,
+    checked: &mut bool,
+) -> bool {
     let full = ui.max_rect();
     if is_header {
         ui.painter().line_segment(
@@ -822,16 +1398,19 @@ fn checkbox_cell(ui: &mut Ui, is_header: bool, show_grid: bool, p: &Palette, che
         );
     }
     let mut changed = false;
-    ui.with_layout(Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
-        if ui.checkbox(checked, "").changed() {
-            changed = true;
-        }
-    });
+    ui.with_layout(
+        Layout::centered_and_justified(egui::Direction::LeftToRight),
+        |ui| {
+            if ui.checkbox(checked, "").changed() {
+                changed = true;
+            }
+        },
+    );
     changed
 }
 
 // ============================================================================
-// 7-Zip Local Filesystem Explorer Table (Resizable & Dynamic)
+// 1. Local Filesystem Explorer Table
 // ============================================================================
 
 fn render_local_table(
@@ -839,6 +1418,7 @@ fn render_local_table(
     pane: &mut ExplorerPane,
     show_grid: bool,
     filter: &str,
+    dual_ctx: Option<&DualTransferContext>,
     p: &Palette,
     actions: &mut Vec<PaneAction>,
 ) {
@@ -880,7 +1460,6 @@ fn render_local_table(
     let mut clicked_focus = None;
     let mut toggled_check: Option<(String, bool)> = None;
 
-    // Dynamically adapt columns and initial widths to the live pane width
     let avail_w = ui.available_width();
     let avail_h = ui.available_height();
     let show_type = avail_w >= 560.0;
@@ -981,9 +1560,7 @@ fn render_local_table(
             .body(|mut body| {
                 if has_parent {
                     body.row(ROW_HEIGHT, |mut row| {
-                        row.col(|ui| {
-                            body_cell(ui, false, show_grid, p, |_| {});
-                        });
+                        row.col(|ui| body_cell(ui, false, show_grid, p, |_| {}));
                         row.col(|ui| {
                             let resp = draw_row_name(
                                 ui,
@@ -1039,7 +1616,7 @@ fn render_local_table(
                             }
                             resp.context_menu(|ui| {
                                 clicked_focus = Some(item.name.clone());
-                                render_local_context_menu(ui, item, actions);
+                                render_local_context_menu(ui, item, dual_ctx, actions);
                             });
                         });
                         row.col(|ui| {
@@ -1099,35 +1676,16 @@ fn render_local_table(
             });
     });
 
-    if let Some(col) = new_sort {
-        if pane.sort_col == col {
-            pane.sort_asc = !pane.sort_asc;
-        } else {
-            pane.sort_col = col;
-            pane.sort_asc = true;
-        }
-    }
-    if let Some((name, on)) = toggled_check {
-        if on {
-            pane.checked.insert(name.clone());
-        } else {
-            pane.checked.remove(&name);
-        }
-        pane.focused = Some(name);
-        actions.push(PaneAction::FocusThisPane);
-    }
-    if let Some(name) = clicked_focus {
-        pane.focused = Some(name);
-        actions.push(PaneAction::FocusThisPane);
-    }
+    apply_table_state_mutations(pane, new_sort, toggled_check, clicked_focus, actions);
 }
 
 fn render_local_context_menu(
     ui: &mut Ui,
     item: &zipcat_core::fs_nav::LocalItem,
+    dual_ctx: Option<&DualTransferContext>,
     actions: &mut Vec<PaneAction>,
 ) {
-    ui.set_min_width(195.0);
+    ui.set_min_width(205.0);
     if item.archive_format.is_some() {
         if ui.button("Open Archive in ZipCat").clicked() {
             actions.push(PaneAction::EnterArchive(item.path.clone()));
@@ -1149,6 +1707,23 @@ fn render_local_context_menu(
     } else if item.is_dir {
         if ui.button("Open Folder").clicked() {
             actions.push(PaneAction::EnterLocalDir(item.path.clone()));
+            ui.close_menu();
+        }
+        ui.separator();
+    }
+
+    if let Some(dc) = dual_ctx {
+        if ui
+            .button(RichText::new(&dc.copy_label).strong().color(ACCENT))
+            .clicked()
+        {
+            actions.push(PaneAction::DualTransferCopy);
+            ui.close_menu();
+        }
+        if let Some(mv) = &dc.move_label
+            && ui.button(mv).clicked()
+        {
+            actions.push(PaneAction::DualTransferMove);
             ui.close_menu();
         }
         ui.separator();
@@ -1179,7 +1754,389 @@ fn render_local_context_menu(
 }
 
 // ============================================================================
-// Virtual Archive Explorer Table (Resizable, Aligned & Dynamic)
+// 2. Remote Network Explorer Table (SFTP / SSH / FTPS / FTP)
+// ============================================================================
+
+fn render_remote_table(
+    ui: &mut Ui,
+    pane: &mut ExplorerPane,
+    show_grid: bool,
+    filter: &str,
+    dual_ctx: Option<&DualTransferContext>,
+    p: &Palette,
+    actions: &mut Vec<PaneAction>,
+) {
+    let PaneLocation::Remote {
+        session_id,
+        site,
+        remote_dir,
+        items,
+        loading,
+        error,
+    } = &pane.location
+    else {
+        return;
+    };
+
+    if *loading && items.is_empty() {
+        egui::Frame::new()
+            .inner_margin(Margin::same(20))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "Connecting & listing {} on {}…",
+                            remote_dir,
+                            site.display_title()
+                        ))
+                        .color(p.text_secondary),
+                    );
+                });
+            });
+        return;
+    }
+
+    if let Some(err) = error {
+        egui::Frame::new()
+            .inner_margin(Margin::same(16))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(format!("Remote directory error: {err}")).color(theme::BAD),
+                );
+            });
+        return;
+    }
+
+    let cur_sid = *session_id;
+    let is_ssh = site.protocol.is_ssh_family();
+    let has_parent = remote_dir != "/";
+    let site_for_uri = site.clone();
+
+    let mut rows: Vec<RemoteEntry> = items
+        .iter()
+        .filter(|i| filter.is_empty() || i.name.to_ascii_lowercase().contains(filter))
+        .cloned()
+        .collect();
+
+    let sort_col = pane.sort_col;
+    let asc = pane.sort_asc;
+    rows.sort_by(|a, b| {
+        b.is_dir.cmp(&a.is_dir).then_with(|| {
+            let ord = match sort_col {
+                SortCol::Name => a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()),
+                SortCol::Size | SortCol::Packed | SortCol::Ratio => a.size.cmp(&b.size),
+                SortCol::Modified => a.modified_unix.cmp(&b.modified_unix),
+            };
+            if asc { ord } else { ord.reverse() }
+        })
+    });
+
+    let all_checked = !rows.is_empty() && rows.iter().all(|r| pane.checked.contains(&r.name));
+    let mut toggle_all = all_checked;
+    let mut new_sort = None;
+    let mut clicked_focus = None;
+    let mut toggled_check: Option<(String, bool)> = None;
+
+    let avail_w = ui.available_width();
+    let avail_h = ui.available_height();
+    let show_perms = avail_w >= 540.0;
+    let show_modified = avail_w >= 420.0;
+    let scale = (avail_w / 960.0).clamp(0.88, 1.25);
+
+    ui.push_id(("remote_tbl", show_perms, show_modified), |ui| {
+        let mut builder = TableBuilder::new(ui)
+            .striped(false)
+            .cell_layout(Layout::left_to_right(Align::Center))
+            .min_scrolled_height(avail_h)
+            .max_scroll_height(avail_h)
+            .column(Column::exact(38.0))
+            .column(
+                Column::remainder()
+                    .at_least(170.0)
+                    .clip(true)
+                    .resizable(true),
+            )
+            .column(
+                Column::initial((110.0 * scale).round())
+                    .range(76.0..=240.0)
+                    .clip(true)
+                    .resizable(true),
+            );
+
+        if show_perms {
+            builder = builder.column(
+                Column::initial((124.0 * scale).round())
+                    .range(92.0..=210.0)
+                    .clip(true)
+                    .resizable(true),
+            );
+        }
+        if show_modified {
+            builder = builder.column(
+                Column::initial((158.0 * scale).round())
+                    .range(116.0..=260.0)
+                    .clip(true)
+                    .resizable(true),
+            );
+        }
+
+        builder
+            .header(HEADER_HEIGHT, |mut header| {
+                header.col(|ui| {
+                    if checkbox_cell(ui, true, show_grid, p, &mut toggle_all) {
+                        pane.checked.clear();
+                        if toggle_all {
+                            for r in &rows {
+                                pane.checked.insert(r.name.clone());
+                            }
+                        }
+                        actions.push(PaneAction::FocusThisPane);
+                    }
+                });
+                header.col(|ui| {
+                    if header_cell(
+                        ui,
+                        "Name",
+                        false,
+                        Some((sort_col == SortCol::Name, asc)),
+                        p,
+                    )
+                    .clicked()
+                    {
+                        new_sort = Some(SortCol::Name);
+                    }
+                });
+                header.col(|ui| {
+                    if header_cell(ui, "Size", true, Some((sort_col == SortCol::Size, asc)), p)
+                        .clicked()
+                    {
+                        new_sort = Some(SortCol::Size);
+                    }
+                });
+                if show_perms {
+                    header.col(|ui| {
+                        header_cell(ui, "Permissions", false, None, p);
+                    });
+                }
+                if show_modified {
+                    header.col(|ui| {
+                        if header_cell(
+                            ui,
+                            "Modified",
+                            true,
+                            Some((sort_col == SortCol::Modified, asc)),
+                            p,
+                        )
+                        .clicked()
+                        {
+                            new_sort = Some(SortCol::Modified);
+                        }
+                    });
+                }
+            })
+            .body(|mut body| {
+                if has_parent {
+                    body.row(ROW_HEIGHT, |mut row| {
+                        row.col(|ui| body_cell(ui, false, show_grid, p, |_| {}));
+                        row.col(|ui| {
+                            let resp = draw_row_name(
+                                ui,
+                                icon::FOLDER_UP,
+                                p.text_weak,
+                                "..",
+                                false,
+                                show_grid,
+                                p,
+                            );
+                            if resp.clicked() || resp.double_clicked() {
+                                actions.push(PaneAction::FocusThisPane);
+                                actions.push(PaneAction::GoUp);
+                            }
+                        });
+                        row.col(|ui| body_cell(ui, true, show_grid, p, |_| {}));
+                        if show_perms {
+                            row.col(|ui| body_cell(ui, false, show_grid, p, |_| {}));
+                        }
+                        if show_modified {
+                            row.col(|ui| body_cell(ui, true, show_grid, p, |_| {}));
+                        }
+                    });
+                }
+
+                for item in &rows {
+                    let is_sel = pane.focused.as_ref() == Some(&item.name)
+                        || pane.checked.contains(&item.name);
+                    let mut is_chk = pane.checked.contains(&item.name);
+                    let is_zip = !item.is_dir && item.name.to_ascii_lowercase().ends_with(".zip");
+                    let is_arch =
+                        !item.is_dir && ArchiveFormat::from_path(Path::new(&item.name)).is_some();
+
+                    body.row(ROW_HEIGHT, |mut row| {
+                        row.set_selected(is_sel);
+                        row.col(|ui| {
+                            if checkbox_cell(ui, false, show_grid, p, &mut is_chk) {
+                                toggled_check = Some((item.name.clone(), is_chk));
+                            }
+                        });
+                        row.col(|ui| {
+                            let (g, col) = if item.is_dir {
+                                (icon::FOLDER, Color32::from_rgb(235, 179, 68))
+                            } else if is_arch {
+                                (icon::ARCHIVE, ACCENT)
+                            } else {
+                                classify_filename_icon(&item.name, p)
+                            };
+                            let display_name = if item.is_symlink {
+                                format!("{} →", item.name)
+                            } else {
+                                item.name.clone()
+                            };
+                            let resp = draw_row_name(ui, g, col, &display_name, is_sel, show_grid, p);
+                            if resp.clicked() {
+                                clicked_focus = Some(item.name.clone());
+                            }
+                            if resp.double_clicked() {
+                                clicked_focus = Some(item.name.clone());
+                                if item.is_dir {
+                                    actions.push(PaneAction::EnterRemoteDir {
+                                        session_id: cur_sid,
+                                        remote_dir: item.full_path.clone(),
+                                    });
+                                } else if is_zip && is_ssh {
+                                    actions.push(PaneAction::EnterRemoteZip {
+                                        session_id: cur_sid,
+                                        remote_zip_path: item.full_path.clone(),
+                                        remote_zip_size: item.size,
+                                    });
+                                } else if dual_ctx.is_some() {
+                                    actions.push(PaneAction::DualTransferCopy);
+                                }
+                            }
+                            resp.context_menu(|ui| {
+                                clicked_focus = Some(item.name.clone());
+                                ui.set_min_width(225.0);
+                                if item.is_dir && ui.button("Open Remote Folder").clicked() {
+                                    actions.push(PaneAction::EnterRemoteDir {
+                                        session_id: cur_sid,
+                                        remote_dir: item.full_path.clone(),
+                                    });
+                                    ui.close_menu();
+                                }
+                                if is_zip
+                                    && is_ssh
+                                    && ui
+                                        .button("Browse Remote ZIP (Zero-Download Stream)")
+                                        .clicked()
+                                {
+                                    actions.push(PaneAction::EnterRemoteZip {
+                                        session_id: cur_sid,
+                                        remote_zip_path: item.full_path.clone(),
+                                        remote_zip_size: item.size,
+                                    });
+                                    ui.close_menu();
+                                }
+                                if let Some(dc) = dual_ctx {
+                                    if dc.same_server_instant {
+                                        if ui
+                                            .button(
+                                                RichText::new("⚡ Instant Server-Side Copy to Other Pane")
+                                                    .strong()
+                                                    .color(ACCENT),
+                                            )
+                                            .clicked()
+                                        {
+                                            actions.push(PaneAction::DualTransferCopy);
+                                            ui.close_menu();
+                                        }
+                                        if ui
+                                            .button(
+                                                RichText::new("⚡ Instant Server-Side Move to Other Pane")
+                                                    .strong()
+                                                    .color(GREEN),
+                                            )
+                                            .clicked()
+                                        {
+                                            actions.push(PaneAction::DualTransferMove);
+                                            ui.close_menu();
+                                        }
+                                    } else if ui
+                                        .button(RichText::new(&dc.copy_label).strong().color(ACCENT))
+                                        .clicked()
+                                    {
+                                        actions.push(PaneAction::DualTransferCopy);
+                                        ui.close_menu();
+                                    }
+                                    ui.separator();
+                                }
+                                if ui.button("Open Same Server in Both Panes").clicked() {
+                                    actions.push(PaneAction::CloneRemoteToOtherPane);
+                                    ui.close_menu();
+                                }
+                                if ui.button("Download & Compress to Local Archive…").clicked() {
+                                    actions.push(PaneAction::OpenCompress(false));
+                                    ui.close_menu();
+                                }
+                                if ui.button("Copy Remote URI").clicked() {
+                                    actions.push(PaneAction::CopyText(
+                                        site_for_uri.format_uri(&item.full_path),
+                                    ));
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui
+                                    .button(RichText::new("Delete from Server").color(theme::BAD))
+                                    .clicked()
+                                {
+                                    actions.push(PaneAction::DeleteSelected);
+                                    ui.close_menu();
+                                }
+                            });
+                        });
+                        row.col(|ui| {
+                            body_cell(ui, true, show_grid, p, |ui| {
+                                let lbl = if item.is_dir {
+                                    "—".to_owned()
+                                } else {
+                                    format_bytes(item.size)
+                                };
+                                ui.label(RichText::new(lbl).size(12.5).color(p.text_secondary));
+                            });
+                        });
+                        if show_perms {
+                            row.col(|ui| {
+                                body_cell(ui, false, show_grid, p, |ui| {
+                                    ui.label(
+                                        RichText::new(item.format_permissions())
+                                            .monospace()
+                                            .size(11.3)
+                                            .color(p.text_weak),
+                                    );
+                                });
+                            });
+                        }
+                        if show_modified {
+                            row.col(|ui| {
+                                body_cell(ui, true, show_grid, p, |ui| {
+                                    ui.label(
+                                        RichText::new(&item.modified)
+                                            .size(12.0)
+                                            .color(p.text_weak),
+                                    );
+                                });
+                            });
+                        }
+                    });
+                }
+            });
+    });
+
+    apply_table_state_mutations(pane, new_sort, toggled_check, clicked_focus, actions);
+}
+
+// ============================================================================
+// 3. Virtual Archive Explorer Table (Local Archive & Remote Sparse-Streamed ZIP)
 // ============================================================================
 
 fn render_archive_table(
@@ -1187,11 +2144,14 @@ fn render_archive_table(
     pane: &mut ExplorerPane,
     show_grid: bool,
     filter: &str,
+    dual_ctx: Option<&DualTransferContext>,
     p: &Palette,
     actions: &mut Vec<PaneAction>,
 ) {
-    let PaneLocation::Archive { tree, subpath, .. } = &pane.location else {
-        return;
+    let (tree, subpath, is_remote_zip) = match &pane.location {
+        PaneLocation::Archive { tree, subpath, .. } => (tree, subpath.as_str(), false),
+        PaneLocation::RemoteArchive { tree, subpath, .. } => (tree, subpath.as_str(), true),
+        _ => return,
     };
 
     let mut rows: Vec<_> = tree
@@ -1232,7 +2192,6 @@ fn render_archive_table(
     let mut clicked_focus = None;
     let mut toggled_check: Option<(String, bool)> = None;
 
-    // Dynamically adapt columns & initial widths to live pane width
     let avail_w = ui.available_width();
     let avail_h = ui.available_height();
     let show_packed = avail_w >= 530.0;
@@ -1386,12 +2345,12 @@ fn render_archive_table(
                     }
                 })
                 .body(|mut body| {
+                    let up_label = if subpath.is_empty() {
+                        "..  (Exit archive)"
+                    } else {
+                        ".."
+                    };
                     body.row(ROW_HEIGHT, |mut row| {
-                        let up_label = if subpath.is_empty() {
-                            "..  (Exit archive)"
-                        } else {
-                            ".."
-                        };
                         row.col(|ui| body_cell(ui, false, show_grid, p, |_| {}));
                         row.col(|ui| {
                             let resp = draw_row_name(
@@ -1449,31 +2408,45 @@ fn render_archive_table(
                                         actions.push(PaneAction::SetArchiveSubpath(
                                             item.full_path.clone(),
                                         ));
-                                    } else {
+                                    } else if !is_remote_zip {
                                         actions.push(PaneAction::OpenExtract);
                                     }
                                 }
                                 resp.context_menu(|ui| {
                                     clicked_focus = Some(item.name.clone());
-                                    ui.set_min_width(190.0);
+                                    ui.set_min_width(195.0);
                                     if item.is_dir && ui.button("Open Folder").clicked() {
                                         actions.push(PaneAction::SetArchiveSubpath(
                                             item.full_path.clone(),
                                         ));
                                         ui.close_menu();
                                     }
-                                    if ui.button("Extract Selected…").clicked() {
-                                        actions.push(PaneAction::OpenExtract);
+                                    if let Some(dc) = dual_ctx
+                                        && ui
+                                            .button(
+                                                RichText::new(&dc.copy_label)
+                                                    .strong()
+                                                    .color(ACCENT),
+                                            )
+                                            .clicked()
+                                    {
+                                        actions.push(PaneAction::DualTransferCopy);
                                         ui.close_menu();
                                     }
-                                    ui.separator();
-                                    if ui.button("Encryption & Password…").clicked() {
-                                        actions.push(PaneAction::OpenEncrypt);
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("Test Integrity").clicked() {
-                                        actions.push(PaneAction::TestArchive);
-                                        ui.close_menu();
+                                    if !is_remote_zip {
+                                        if ui.button("Extract Selected…").clicked() {
+                                            actions.push(PaneAction::OpenExtract);
+                                            ui.close_menu();
+                                        }
+                                        ui.separator();
+                                        if ui.button("Encryption & Password…").clicked() {
+                                            actions.push(PaneAction::OpenEncrypt);
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("Test Integrity").clicked() {
+                                            actions.push(PaneAction::TestArchive);
+                                            ui.close_menu();
+                                        }
                                     }
                                     if ui.button("Copy Virtual Path").clicked() {
                                         actions.push(PaneAction::CopyText(format!(
@@ -1482,15 +2455,18 @@ fn render_archive_table(
                                         )));
                                         ui.close_menu();
                                     }
-                                    ui.separator();
-                                    if ui
-                                        .button(
-                                            RichText::new("Delete from Archive").color(theme::BAD),
-                                        )
-                                        .clicked()
-                                    {
-                                        actions.push(PaneAction::DeleteSelected);
-                                        ui.close_menu();
+                                    if !is_remote_zip {
+                                        ui.separator();
+                                        if ui
+                                            .button(
+                                                RichText::new("Delete from Archive")
+                                                    .color(theme::BAD),
+                                            )
+                                            .clicked()
+                                        {
+                                            actions.push(PaneAction::DeleteSelected);
+                                            ui.close_menu();
+                                        }
                                     }
                                 });
                             });
@@ -1597,6 +2573,16 @@ fn render_archive_table(
         },
     );
 
+    apply_table_state_mutations(pane, new_sort, toggled_check, clicked_focus, actions);
+}
+
+fn apply_table_state_mutations(
+    pane: &mut ExplorerPane,
+    new_sort: Option<SortCol>,
+    toggled_check: Option<(String, bool)>,
+    clicked_focus: Option<String>,
+    actions: &mut Vec<PaneAction>,
+) {
     if let Some(col) = new_sort {
         if pane.sort_col == col {
             pane.sort_asc = !pane.sort_asc;
@@ -1640,8 +2626,11 @@ fn draw_row_name(
     }
 
     if !selected && resp.hovered() {
-        ui.painter()
-            .rect_filled(full.shrink2(Vec2::new(2.0, 2.0)), CornerRadius::same(3), p.row_hover);
+        ui.painter().rect_filled(
+            full.shrink2(Vec2::new(2.0, 2.0)),
+            CornerRadius::same(3),
+            p.row_hover,
+        );
     }
 
     let mut x = full.left() + f32::from(CELL_PAD_X);
@@ -1682,6 +2671,7 @@ fn draw_row_name(
         fg,
     );
 
+    let _ = StrokeKind::Inside;
     resp
 }
 
@@ -1745,6 +2735,10 @@ fn apply_pane_action(
             app.secondary_focused = is_secondary;
             app.sync_inspector();
         }
+        PaneAction::SubmitAddress(raw) => {
+            app.secondary_focused = is_secondary;
+            app.navigate_from_address_bar(raw, is_secondary);
+        }
         PaneAction::EnterLocalDir(dir) => {
             app.secondary_focused = is_secondary;
             let pane = if is_secondary {
@@ -1769,15 +2763,46 @@ fn apply_pane_action(
             pane.set_archive_subpath(sub, true);
             app.sync_inspector();
         }
+        PaneAction::EnterRemoteDir {
+            session_id,
+            remote_dir,
+        } => {
+            app.secondary_focused = is_secondary;
+            app.navigate_remote_dir(session_id, remote_dir, is_secondary, true);
+        }
+        PaneAction::EnterRemoteZip {
+            session_id,
+            remote_zip_path,
+            remote_zip_size,
+        } => {
+            app.secondary_focused = is_secondary;
+            app.show_toast("Streaming remote ZIP Central Directory…");
+            app.net.open_remote_zip_async(
+                session_id,
+                remote_zip_path,
+                remote_zip_size,
+                is_secondary,
+            );
+        }
+        PaneAction::CloneRemoteToOtherPane => {
+            app.clone_remote_to_other_pane(is_secondary);
+        }
+        PaneAction::PromptRemoteMkdir {
+            session_id,
+            parent_dir,
+        } => {
+            app.remote_mkdir_modal = Some(RemoteMkdirModalState {
+                session_id,
+                parent_dir,
+                folder_name: String::from("new_folder"),
+            });
+        }
+        PaneAction::DisconnectRemote => {
+            app.disconnect_pane_remote(is_secondary);
+        }
         PaneAction::GoUp => {
             app.secondary_focused = is_secondary;
-            let pane = if is_secondary {
-                &mut app.secondary_pane
-            } else {
-                &mut app.tabs[app.active_tab]
-            };
-            pane.navigate_up();
-            app.sync_inspector();
+            app.navigate_pane_up(is_secondary);
         }
         PaneAction::GoBack => {
             app.secondary_focused = is_secondary;
@@ -1820,12 +2845,7 @@ fn apply_pane_action(
             }
         }
         PaneAction::Refresh => {
-            let pane = if is_secondary {
-                &mut app.secondary_pane
-            } else {
-                &mut app.tabs[app.active_tab]
-            };
-            pane.refresh();
+            app.refresh_pane(is_secondary);
             app.sync_inspector();
         }
         PaneAction::OpenExtract => {
@@ -1848,35 +2868,11 @@ fn apply_pane_action(
             app.secondary_focused = is_secondary;
             app.delete_selected_in_active_pane();
         }
-        PaneAction::DualTransferToOther => {
-            let (src_paths, target_arch) = if is_secondary {
-                let paths = app.secondary_pane.selected_local_paths();
-                let tgt = match &app.tabs[app.active_tab].location {
-                    PaneLocation::Archive {
-                        archive_path,
-                        subpath,
-                        passphrase,
-                        ..
-                    } => Some((archive_path.clone(), subpath.clone(), passphrase.clone())),
-                    _ => None,
-                };
-                (paths, tgt)
-            } else {
-                let paths = app.tabs[app.active_tab].selected_local_paths();
-                let tgt = match &app.secondary_pane.location {
-                    PaneLocation::Archive {
-                        archive_path,
-                        subpath,
-                        passphrase,
-                        ..
-                    } => Some((archive_path.clone(), subpath.clone(), passphrase.clone())),
-                    _ => None,
-                };
-                (paths, tgt)
-            };
-            if let Some((arch_path, sub, pw)) = target_arch {
-                app.transfer_local_into_archive(src_paths, arch_path, sub, pw);
-            }
+        PaneAction::DualTransferCopy => {
+            app.execute_dual_pane_transfer(is_secondary, false);
+        }
+        PaneAction::DualTransferMove => {
+            app.execute_dual_pane_transfer(is_secondary, true);
         }
         PaneAction::RevealOnDisk(path) => {
             reveal_in_explorer(&path, true);
@@ -1914,6 +2910,17 @@ fn restore_history_entry(app: &mut ZipCatApp, is_secondary: bool, entry: History
                 };
                 pane.open_archive_loaded(archive_path, summary, subpath, passphrase, false);
                 app.sync_inspector();
+            }
+        }
+        HistoryEntry::Remote {
+            session_id,
+            site,
+            remote_dir,
+        } => {
+            if app.net.get_connection(session_id).is_some() {
+                app.navigate_remote_dir(session_id, remote_dir, is_secondary, false);
+            } else {
+                app.connect_site(site, Some(remote_dir), is_secondary, false);
             }
         }
     }

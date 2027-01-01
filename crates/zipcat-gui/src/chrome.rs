@@ -13,7 +13,7 @@ use zipcat_core::fs_nav::{PinnedKind, format_bytes};
 
 use crate::logo;
 use crate::state::{PaneLocation, ZipCatApp};
-use crate::theme::{self, ACCENT, PURPLE, Palette, icon};
+use crate::theme::{self, ACCENT, GREEN, PURPLE, Palette, WARN, icon};
 
 /// Draw outer 1px window border and handle 8-direction borderless resize grips.
 pub fn window_border_and_resize(ctx: &egui::Context, p: &Palette) {
@@ -138,7 +138,9 @@ pub fn render_titlebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                     let title = app.tabs[idx].tab_title();
                     let is_enc = app.tabs[idx].is_encrypted_archive();
                     let is_arch = app.tabs[idx].is_in_archive();
-                    let closable = tab_count > 1 || is_arch;
+                    let is_remote = app.tabs[idx].is_remote();
+                    let is_unenc_remote = app.tabs[idx].is_unencrypted_remote();
+                    let closable = tab_count > 1 || is_arch || is_remote;
 
                     let tab_resp = draw_titlebar_tab(
                         ui,
@@ -147,6 +149,8 @@ pub fn render_titlebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                         is_active,
                         is_arch,
                         is_enc,
+                        is_remote,
+                        is_unenc_remote,
                         closable,
                         p,
                     );
@@ -239,6 +243,8 @@ fn draw_titlebar_tab(
     active: bool,
     is_archive: bool,
     is_encrypted: bool,
+    is_remote: bool,
+    is_unenc_remote: bool,
     closable: bool,
     p: &Palette,
 ) -> TabHit {
@@ -311,7 +317,11 @@ fn draw_titlebar_tab(
         ui.painter().rect_filled(tab_rect, top_round, p.faint_bg);
     }
 
-    let (glyph, g_col) = if is_encrypted {
+    let (glyph, g_col) = if is_unenc_remote {
+        (icon::WARNING, WARN)
+    } else if is_remote {
+        (icon::GLOBE, GREEN)
+    } else if is_encrypted {
         (icon::LOCK, PURPLE)
     } else if is_archive {
         (icon::ARCHIVE, ACCENT)
@@ -543,6 +553,13 @@ pub fn render_action_ribbon(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palett
                     app.delete_selected_in_active_pane();
                 }
 
+                if theme::action_button(ui, true, Some(icon::GLOBE), Some(GREEN), "Remote")
+                    .on_hover_text("Connect to SFTP / SSH / FTPS / FTP servers & Encrypted Vault")
+                    .clicked()
+                {
+                    app.open_site_manager();
+                }
+
                 ui.add_space(3.0);
                 let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 20.0), Sense::hover());
                 ui.painter().rect_filled(sep_rect, 0.0, p.border_surf);
@@ -573,7 +590,7 @@ pub fn render_action_ribbon(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palett
                         }
                     });
 
-                // Right side: Filter input + Inspector toggle
+                // Right side: Filter input + Transfers toggle + Inspector toggle
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 7.0;
 
@@ -586,7 +603,7 @@ pub fn render_action_ribbon(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palett
                         } else {
                             None
                         },
-                        "Inspector",
+                        if compact_ribbon { "Info" } else { "Inspector" },
                     )
                     .on_hover_text("Toggle Entry Inspector & Quick Preview")
                     .clicked()
@@ -598,7 +615,39 @@ pub fn render_action_ribbon(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palett
                         }
                     }
 
-                    let search_w = (ui.available_width() - 8.0).clamp(130.0, 225.0);
+                    let t_snap = app.net.transfers.snapshot();
+                    let active_n = t_snap.active_count + t_snap.queued_count;
+                    let tx_lbl = if active_n > 0 {
+                        format!("Transfers ({active_n})")
+                    } else {
+                        "Transfers".to_owned()
+                    };
+                    if theme::action_button(
+                        ui,
+                        true,
+                        Some(icon::TRANSFER),
+                        if active_n > 0 || app.prefs.show_transfer_drawer {
+                            Some(ACCENT)
+                        } else {
+                            None
+                        },
+                        &tx_lbl,
+                    )
+                    .on_hover_text("Toggle Real-Time Multi-Threaded Transfer Manager")
+                    .clicked()
+                    {
+                        if app.prefs.show_transfer_drawer && !app.prefs.transfer_drawer_expanded {
+                            app.prefs.transfer_drawer_expanded = true;
+                        } else {
+                            app.prefs.show_transfer_drawer = !app.prefs.show_transfer_drawer;
+                            if app.prefs.show_transfer_drawer {
+                                app.prefs.transfer_drawer_expanded = true;
+                            }
+                        }
+                        app.prefs.save();
+                    }
+
+                    let search_w = (ui.available_width() - 8.0).clamp(110.0, 210.0);
                     ui.add_sized(
                         [search_w, 30.0],
                         egui::TextEdit::singleline(&mut app.filter).hint_text("Filter files…"),
@@ -694,6 +743,20 @@ pub fn render_sidebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
             {
                 let is_sec = app.prefs.dual_pane && app.secondary_focused;
                 app.try_enter_archive(picked, None, is_sec);
+            }
+
+            if theme::sidebar_nav_item(
+                ui,
+                app.site_modal.open,
+                collapsed,
+                icon::GLOBE,
+                GREEN,
+                "Remote Servers…",
+                p,
+            )
+            .clicked()
+            {
+                app.open_site_manager();
             }
 
             ui.add_space(8.0);
@@ -794,7 +857,7 @@ pub fn render_sidebar(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
 
 /// Quiet, clean 26px Bottom Status Bar.
 pub fn render_statusbar(ctx: &egui::Context, app: &ZipCatApp, p: &Palette) {
-    let (items_label, sel_label) = match &app.active_pane().location {
+    let (items_label, sel_label, unencrypted_warn) = match &app.active_pane().location {
         PaneLocation::Local { items, .. } => {
             let total_bytes: u64 = items.iter().filter(|i| !i.is_dir).map(|i| i.size).sum();
             let sel = if !app.active_pane().checked.is_empty() {
@@ -816,6 +879,7 @@ pub fn render_statusbar(ctx: &egui::Context, app: &ZipCatApp, p: &Palette) {
             (
                 format!("{} items · {}", items.len(), format_bytes(total_bytes)),
                 sel,
+                false,
             )
         }
         PaneLocation::Archive { tree, subpath, .. } => {
@@ -831,6 +895,58 @@ pub fn render_statusbar(ctx: &egui::Context, app: &ZipCatApp, p: &Palette) {
             (
                 format!("{} items · {}", list.len(), format_bytes(total_bytes)),
                 sel,
+                false,
+            )
+        }
+        PaneLocation::Remote {
+            site,
+            items,
+            loading,
+            ..
+        } => {
+            if *loading && items.is_empty() {
+                (
+                    format!("Connecting to {}…", site.display_title()),
+                    String::new(),
+                    !site.protocol.is_encrypted(),
+                )
+            } else {
+                let total_bytes: u64 = items.iter().filter(|i| !i.is_dir).map(|i| i.size).sum();
+                let sel = if !app.active_pane().checked.is_empty() {
+                    format!("{} selected", app.active_pane().checked.len())
+                } else if let Some(f) = &app.active_pane().focused {
+                    format!("Selected: {f}")
+                } else {
+                    String::new()
+                };
+                (
+                    format!(
+                        "{} · {} items · {}",
+                        site.protocol.short_badge(),
+                        items.len(),
+                        format_bytes(total_bytes)
+                    ),
+                    sel,
+                    !site.protocol.is_encrypted(),
+                )
+            }
+        }
+        PaneLocation::RemoteArchive {
+            site,
+            tree,
+            subpath,
+            ..
+        } => {
+            let list = tree.list_dir(subpath);
+            let total_bytes: u64 = list.iter().map(|i| i.size).sum();
+            (
+                format!(
+                    "Remote ZIP · {} items · {}",
+                    list.len(),
+                    format_bytes(total_bytes)
+                ),
+                String::new(),
+                !site.protocol.is_encrypted(),
             )
         }
     };
@@ -853,10 +969,18 @@ pub fn render_statusbar(ctx: &egui::Context, app: &ZipCatApp, p: &Palette) {
             );
 
             ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 16.0;
+                ui.spacing_mut().item_spacing.x = 14.0;
                 if let Some(banner) = &app.update_banner {
                     ui.label(RichText::new(banner).size(11.5).strong().color(ACCENT));
                 } else {
+                    if unencrypted_warn {
+                        ui.label(
+                            RichText::new("⚠ Unencrypted FTP Connection")
+                                .size(11.4)
+                                .strong()
+                                .color(WARN),
+                        );
+                    }
                     ui.label(RichText::new(items_label).size(11.5).color(p.text_weak));
                     if !sel_label.is_empty() {
                         ui.label(RichText::new(sel_label).size(11.5).color(p.text_secondary));
@@ -865,9 +989,12 @@ pub fn render_statusbar(ctx: &egui::Context, app: &ZipCatApp, p: &Palette) {
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
-                        RichText::new(format!("{} threads ready", app.prefs.default_threads))
-                            .size(11.5)
-                            .color(p.text_weak),
+                        RichText::new(format!(
+                            "{} CPU threads · {} net workers",
+                            app.prefs.default_threads, app.prefs.concurrent_transfers
+                        ))
+                        .size(11.5)
+                        .color(p.text_weak),
                     );
                 });
             });

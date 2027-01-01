@@ -1496,6 +1496,271 @@ fn walk_dir(dir: &Path, prefix: &str, out: &mut Vec<(PathBuf, String)>) -> Resul
     Ok(())
 }
 
+/// List entries of a `.zip` archive from any `Read + Seek` stream (including sparse network
+/// range readers for instant remote `.zip` Central-Directory browsing without full download).
+pub fn list_zip_from_reader<R: Read + io::Seek>(reader: R) -> Result<ArchiveSummary, ZipCatError> {
+    let mut archive =
+        zip::ZipArchive::new(reader).map_err(|e| ZipCatError::Codec(e.to_string()))?;
+    let mut entries = Vec::with_capacity(archive.len());
+    let mut total_size = 0u64;
+    let mut total_packed = 0u64;
+    let mut encrypted = false;
+
+    for i in 0..archive.len() {
+        let entry = archive
+            .by_index_raw(i)
+            .map_err(|e| ZipCatError::Codec(e.to_string()))?;
+        let is_enc = entry.encrypted();
+        encrypted |= is_enc;
+        total_size += entry.size();
+        total_packed += entry.compressed_size();
+        entries.push(ArchiveEntry {
+            path: entry.name().to_owned(),
+            is_dir: entry.is_dir(),
+            size: entry.size(),
+            packed_size: entry.compressed_size(),
+            method: format!("{:?}", entry.compression()),
+            encrypted: is_enc,
+            crc32: Some(entry.crc32()),
+        });
+    }
+
+    Ok(ArchiveSummary {
+        format: ArchiveFormat::Zip,
+        entries,
+        total_size,
+        total_packed,
+        encrypted,
+        headers_encrypted: false,
+    })
+}
+
+/// Preview an entry inside a `.zip` archive from any `Read + Seek` stream.
+pub fn preview_zip_from_reader<R: Read + io::Seek>(
+    reader: R,
+    entry_path: &str,
+    passphrase: Option<&Passphrase>,
+    max_bytes: usize,
+) -> Result<String, ZipCatError> {
+    let target_norm = normalize_archive_path(entry_path);
+    let mut archive =
+        zip::ZipArchive::new(reader).map_err(|e| ZipCatError::Codec(e.to_string()))?;
+    for i in 0..archive.len() {
+        let (norm, is_dir, size, is_enc) = {
+            let raw = archive
+                .by_index_raw(i)
+                .map_err(|e| ZipCatError::Codec(e.to_string()))?;
+            (
+                normalize_archive_path(raw.name()),
+                raw.is_dir(),
+                raw.size(),
+                raw.encrypted(),
+            )
+        };
+        if norm != target_norm {
+            continue;
+        }
+        if is_dir {
+            return Ok("Virtual folder inside remote ZIP archive.".to_owned());
+        }
+        if is_enc && passphrase.is_none_or(|p| p.is_empty()) {
+            return Ok("[Encrypted entry — unlock with passphrase to preview]".to_owned());
+        }
+        let mut entry = if let Some(pw) = passphrase.filter(|p| !p.is_empty()) {
+            archive
+                .by_index_decrypt(i, pw.as_str().as_bytes())
+                .map_err(|e| ZipCatError::Encryption(e.to_string()))?
+        } else {
+            archive
+                .by_index(i)
+                .map_err(|e| ZipCatError::Codec(e.to_string()))?
+        };
+        let mut sample = Vec::with_capacity(max_bytes.min(size as usize));
+        (&mut entry).take(max_bytes as u64).read_to_end(&mut sample)?;
+        return Ok(format_preview_bytes(&sample, size));
+    }
+    Ok("Entry not found in remote ZIP archive.".to_owned())
+}
+
+/// Stream selected entries directly out of a local archive (`.7z`, `.zip`, `.tar`, `.tar.gz`, `.tar.zst`)
+/// into a caller-provided callback without writing any decrypted temporary files to local disk.
+pub fn stream_archive_entries<F>(
+    archive_path: &Path,
+    passphrase: Option<&Passphrase>,
+    selected_paths: Option<&[String]>,
+    mut on_entry: F,
+) -> Result<usize, ZipCatError>
+where
+    F: FnMut(&str, bool, u64, &mut dyn Read) -> Result<(), ZipCatError>,
+{
+    let format = ArchiveFormat::from_path(archive_path)
+        .ok_or_else(|| ZipCatError::UnsupportedFormat(archive_path.display().to_string()))?;
+    let resolved = resolve_split_archive(archive_path)?;
+    let mut count = 0usize;
+
+    match format {
+        ArchiveFormat::Zip => {
+            let file = File::open(&resolved.path)?;
+            let mut archive =
+                zip::ZipArchive::new(file).map_err(|e| ZipCatError::Codec(e.to_string()))?;
+            for i in 0..archive.len() {
+                let (name, is_dir, size, is_enc) = {
+                    let raw = archive
+                        .by_index_raw(i)
+                        .map_err(|e| ZipCatError::Codec(e.to_string()))?;
+                    (
+                        raw.name().to_owned(),
+                        raw.is_dir(),
+                        raw.size(),
+                        raw.encrypted(),
+                    )
+                };
+                if let Some(sel) = selected_paths {
+                    let probe = ArchiveEntry {
+                        path: name.clone(),
+                        is_dir,
+                        size,
+                        packed_size: size,
+                        method: String::new(),
+                        encrypted: is_enc,
+                        crc32: None,
+                    };
+                    if !entry_matches_selection(&probe, sel) {
+                        continue;
+                    }
+                }
+                let clean_rel = sanitize_entry_path(&name)?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if is_dir {
+                    on_entry(&clean_rel, true, 0, &mut io::empty())?;
+                    continue;
+                }
+                let mut entry = if let Some(pw) = passphrase.filter(|p| !p.is_empty()) {
+                    archive
+                        .by_index_decrypt(i, pw.as_str().as_bytes())
+                        .map_err(|e| ZipCatError::Encryption(e.to_string()))?
+                } else {
+                    if is_enc {
+                        return Err(ZipCatError::Encryption(
+                            "archive entry is encrypted; passphrase required".into(),
+                        ));
+                    }
+                    archive
+                        .by_index(i)
+                        .map_err(|e| ZipCatError::Codec(e.to_string()))?
+                };
+                on_entry(&clean_rel, false, size, &mut entry)?;
+                count += 1;
+            }
+        }
+        ArchiveFormat::SevenZip => {
+            let summary = list_7z(&resolved.path, passphrase)?;
+            if summary.encrypted && passphrase.is_none_or(|p| p.is_empty()) {
+                return Err(ZipCatError::Encryption(
+                    "archive is encrypted; passphrase required".into(),
+                ));
+            }
+            let pw = match passphrase.filter(|p| !p.is_empty()) {
+                Some(p) => sevenz_rust2::Password::from(p.as_str()),
+                None => sevenz_rust2::Password::empty(),
+            };
+            let file = File::open(&resolved.path)?;
+            let mut callback_err: Option<ZipCatError> = None;
+            let res = sevenz_rust2::decompress_with_extract_fn_and_password(
+                file,
+                Path::new("."),
+                pw,
+                |entry, reader, _| {
+                    if let Some(sel) = selected_paths {
+                        let probe = ArchiveEntry {
+                            path: entry.name.clone(),
+                            is_dir: entry.is_directory,
+                            size: entry.size,
+                            packed_size: entry.size,
+                            method: String::new(),
+                            encrypted: false,
+                            crc32: None,
+                        };
+                        if !entry_matches_selection(&probe, sel) {
+                            io::copy(reader, &mut io::sink())?;
+                            return Ok(true);
+                        }
+                    }
+                    let clean_rel = match sanitize_entry_path(&entry.name) {
+                        Ok(p) => p.to_string_lossy().replace('\\', "/"),
+                        Err(e) => {
+                            callback_err = Some(e);
+                            return Ok(false);
+                        }
+                    };
+                    let step = if entry.is_directory {
+                        on_entry(&clean_rel, true, 0, &mut io::empty())
+                    } else {
+                        let r = on_entry(&clean_rel, false, entry.size, reader);
+                        if r.is_ok() {
+                            count += 1;
+                        }
+                        r
+                    };
+                    if let Err(e) = step {
+                        callback_err = Some(e);
+                        return Ok(false);
+                    }
+                    Ok(true)
+                },
+            );
+            if let Some(err) = callback_err {
+                return Err(err);
+            }
+            res.map_err(classify_7z_error)?;
+        }
+        ArchiveFormat::Tar | ArchiveFormat::TarGz | ArchiveFormat::TarZst => {
+            let file = BufReader::new(File::open(&resolved.path)?);
+            let reader: Box<dyn Read> = match format {
+                ArchiveFormat::Tar => Box::new(file),
+                ArchiveFormat::TarGz => Box::new(GzDecoder::new(file)),
+                ArchiveFormat::TarZst => {
+                    Box::new(zstd::stream::read::Decoder::new(file)?)
+                }
+                _ => unreachable!(),
+            };
+            let mut tar_arch = tar::Archive::new(reader);
+            for item in tar_arch.entries()? {
+                let mut entry = item?;
+                let raw_path = entry.path()?.to_string_lossy().into_owned();
+                let is_dir = entry.header().entry_type().is_dir();
+                let size = entry.size();
+                if let Some(sel) = selected_paths {
+                    let probe = ArchiveEntry {
+                        path: raw_path.clone(),
+                        is_dir,
+                        size,
+                        packed_size: size,
+                        method: String::new(),
+                        encrypted: false,
+                        crc32: None,
+                    };
+                    if !entry_matches_selection(&probe, sel) {
+                        continue;
+                    }
+                }
+                let clean_rel = sanitize_entry_path(&raw_path)?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if is_dir {
+                    on_entry(&clean_rel, true, 0, &mut io::empty())?;
+                } else {
+                    on_entry(&clean_rel, false, size, &mut entry)?;
+                    count += 1;
+                }
+            }
+        }
+    }
+
+    Ok(count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

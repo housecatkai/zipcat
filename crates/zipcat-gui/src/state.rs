@@ -1,6 +1,7 @@
-//! Application state, privacy-clean persistent preferences (no file/archive history),
-//! multi-tab 7-Zip explorer panes, Windows Explorer shell action handoff,
-//! asynchronous preview/checksum caching, and background multi-threaded job dispatch.
+//! Application state, privacy-clean persistent preferences (zero file/archive/remote history),
+//! multi-tab 7-Zip & Windows-Explorer-style Dual-Pane panes (`Local`, `Archive`, `Remote`, `RemoteArchive`),
+//! encrypted DPAPI / Master-Passphrase credential vault, same-server instant Copy/Move,
+//! and background multi-threaded job + network transfer dispatch.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -27,20 +28,30 @@ use zipcat_core::updater::{
 };
 use zipcat_core::vfs::{ArchiveTree, VirtualItem, normalize_archive_path};
 use zipcat_core::{ArchiveFormat, ArchiveSummary, CompressionLevel, OverwriteMode, ZipCatError};
+use zipcat_net::{
+    AuthConfig, CredentialVault, DEFAULT_CONCURRENT_TRANSFERS, HostKeyChallenge, NetError,
+    NetManager, NetUiEvent, ProtocolKind, RemoteEntry, SecretText, SessionId, SiteProfile,
+    TransferConflictPolicy, TransferRequest, join_remote_path, normalize_remote_path,
+    parent_remote_path, parse_remote_uri,
+};
 
 use crate::theme::AppTheme;
 
-const PREFS_SCHEMA_VERSION: u32 = 3;
+const PREFS_SCHEMA_VERSION: u32 = 4;
 
 /// User UI preferences persisted in `%LOCALAPPDATA%\ZipCat\preferences.json`.
 ///
-/// Deliberately stores **zero** file paths, recent archives, or activity history.
+/// Deliberately stores **zero** file paths, recent archives, remote hostnames, or activity history.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UserPreferences {
     pub schema_version: u32,
     pub theme: AppTheme,
     pub default_threads: usize,
+    pub concurrent_transfers: usize,
+    pub transfer_conflict_policy: TransferConflictPolicy,
+    pub transfer_drawer_expanded: bool,
+    pub show_transfer_drawer: bool,
     pub preserve_motw: bool,
     pub sidebar_collapsed: bool,
     pub show_inspector: bool,
@@ -54,6 +65,10 @@ impl Default for UserPreferences {
             schema_version: PREFS_SCHEMA_VERSION,
             theme: AppTheme::Dark,
             default_threads: num_threads(),
+            concurrent_transfers: DEFAULT_CONCURRENT_TRANSFERS,
+            transfer_conflict_policy: TransferConflictPolicy::Overwrite,
+            transfer_drawer_expanded: true,
+            show_transfer_drawer: false,
             preserve_motw: true,
             sidebar_collapsed: true,
             show_inspector: false,
@@ -88,6 +103,10 @@ impl UserPreferences {
             loaded.sidebar_collapsed = true;
             loaded.show_inspector = false;
         }
+        if loaded.schema_version < 4 {
+            loaded.concurrent_transfers = DEFAULT_CONCURRENT_TRANSFERS;
+        }
+        loaded.concurrent_transfers = loaded.concurrent_transfers.clamp(1, 8);
         if loaded.schema_version < PREFS_SCHEMA_VERSION {
             loaded.schema_version = PREFS_SCHEMA_VERSION;
             loaded.save();
@@ -146,15 +165,15 @@ pub fn parse_launch_args() -> LaunchRequest {
     }
 
     if let Some(lf_path) = listfile {
-        if let Ok(content) = fs::read_to_string(&lf_path) {
-            for line in content.lines() {
+        if let Ok(contents) = fs::read_to_string(&lf_path) {
+            for line in contents.lines() {
                 let trimmed = line.trim();
                 if !trimmed.is_empty() {
                     direct_paths.push(PathBuf::from(trimmed));
                 }
             }
         }
-        // Immediately delete the temporary listfile so no record of accessed paths remains on disk.
+        // Immediately delete the temporary handoff file so zero file history remains on disk
         let _ = fs::remove_file(&lf_path);
     }
 
@@ -177,8 +196,11 @@ pub enum SortCol {
     Modified,
 }
 
-/// Where an Explorer pane is currently navigated: either a real directory on disk
-/// or directly inside an opened archive (at `subpath`).
+/// Where an Explorer pane is currently navigated:
+/// - `Local`: Real directory on disk
+/// - `Archive`: Inside a local `.7z` / `.zip` / `.tar.*` archive
+/// - `Remote`: Live SFTP / SSH / FTPS / FTP network directory
+/// - `RemoteArchive`: Browsing inside a remote `.zip` over SFTP via sparse Central-Directory range reads
 #[derive(Clone)]
 pub enum PaneLocation {
     Local {
@@ -188,6 +210,25 @@ pub enum PaneLocation {
     },
     Archive {
         archive_path: PathBuf,
+        summary: ArchiveSummary,
+        tree: ArchiveTree,
+        subpath: String,
+        passphrase: Option<Passphrase>,
+    },
+    Remote {
+        session_id: SessionId,
+        site: SiteProfile,
+        remote_dir: String,
+        items: Vec<RemoteEntry>,
+        loading: bool,
+        error: Option<String>,
+    },
+    RemoteArchive {
+        session_id: SessionId,
+        site: SiteProfile,
+        parent_remote_dir: String,
+        remote_zip_path: String,
+        remote_zip_size: u64,
         summary: ArchiveSummary,
         tree: ArchiveTree,
         subpath: String,
@@ -203,9 +244,14 @@ pub enum HistoryEntry {
         subpath: String,
         passphrase: Option<Passphrase>,
     },
+    Remote {
+        session_id: SessionId,
+        site: SiteProfile,
+        remote_dir: String,
+    },
 }
 
-/// One navigable 7-Zip-style File & Archive Explorer pane.
+/// One navigable 7-Zip + Windows-File-Explorer-style File, Archive & Network pane.
 pub struct ExplorerPane {
     pub location: PaneLocation,
     pub checked: BTreeSet<String>,
@@ -213,6 +259,7 @@ pub struct ExplorerPane {
     pub sort_col: SortCol,
     pub sort_asc: bool,
     pub editing_address: bool,
+    pub focus_address_next_frame: bool,
     pub address_input: String,
     pub back_stack: Vec<HistoryEntry>,
     pub forward_stack: Vec<HistoryEntry>,
@@ -233,10 +280,50 @@ impl ExplorerPane {
             sort_col: SortCol::Name,
             sort_asc: true,
             editing_address: false,
+            focus_address_next_frame: false,
             address_input,
             back_stack: Vec::new(),
             forward_stack: Vec::new(),
         }
+    }
+
+    pub fn display_address(&self) -> String {
+        match &self.location {
+            PaneLocation::Local { dir, .. } => dir.display().to_string(),
+            PaneLocation::Archive {
+                archive_path,
+                subpath,
+                ..
+            } => {
+                if subpath.is_empty() {
+                    archive_path.display().to_string()
+                } else {
+                    format!("{}\\{}", archive_path.display(), subpath.replace('/', "\\"))
+                }
+            }
+            PaneLocation::Remote {
+                site, remote_dir, ..
+            } => site.format_uri(remote_dir),
+            PaneLocation::RemoteArchive {
+                site,
+                remote_zip_path,
+                subpath,
+                ..
+            } => {
+                let base = site.format_uri(remote_zip_path);
+                if subpath.is_empty() {
+                    base
+                } else {
+                    format!("{base}::/{subpath}")
+                }
+            }
+        }
+    }
+
+    pub fn begin_address_edit(&mut self) {
+        self.address_input = self.display_address();
+        self.editing_address = true;
+        self.focus_address_next_frame = true;
     }
 
     pub fn current_history_entry(&self) -> HistoryEntry {
@@ -252,10 +339,30 @@ impl ExplorerPane {
                 subpath: subpath.clone(),
                 passphrase: passphrase.clone(),
             },
+            PaneLocation::Remote {
+                session_id,
+                site,
+                remote_dir,
+                ..
+            } => HistoryEntry::Remote {
+                session_id: *session_id,
+                site: site.clone(),
+                remote_dir: remote_dir.clone(),
+            },
+            PaneLocation::RemoteArchive {
+                session_id,
+                site,
+                parent_remote_dir,
+                ..
+            } => HistoryEntry::Remote {
+                session_id: *session_id,
+                site: site.clone(),
+                remote_dir: parent_remote_dir.clone(),
+            },
         }
     }
 
-    fn push_history(&mut self) {
+    pub fn push_history(&mut self) {
         let cur = self.current_history_entry();
         self.back_stack.push(cur);
         if self.back_stack.len() > 64 {
@@ -274,18 +381,62 @@ impl ExplorerPane {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "Archive".to_owned()),
+            PaneLocation::Remote {
+                site, remote_dir, ..
+            } => {
+                let tail = remote_dir
+                    .rsplit('/')
+                    .find(|s| !s.is_empty())
+                    .unwrap_or("/");
+                format!("{} ({tail})", site.display_title())
+            }
+            PaneLocation::RemoteArchive {
+                remote_zip_path, ..
+            } => remote_zip_path
+                .rsplit('/')
+                .next()
+                .unwrap_or("Remote ZIP")
+                .to_owned(),
         }
     }
 
     pub fn is_encrypted_archive(&self) -> bool {
         matches!(
             &self.location,
-            PaneLocation::Archive { summary, .. } if summary.encrypted
+            PaneLocation::Archive { summary, .. } | PaneLocation::RemoteArchive { summary, .. }
+            if summary.encrypted
         )
     }
 
     pub fn is_in_archive(&self) -> bool {
-        matches!(&self.location, PaneLocation::Archive { .. })
+        matches!(
+            &self.location,
+            PaneLocation::Archive { .. } | PaneLocation::RemoteArchive { .. }
+        )
+    }
+
+    pub fn is_remote(&self) -> bool {
+        matches!(
+            &self.location,
+            PaneLocation::Remote { .. } | PaneLocation::RemoteArchive { .. }
+        )
+    }
+
+    pub fn is_unencrypted_remote(&self) -> bool {
+        match &self.location {
+            PaneLocation::Remote { site, .. } | PaneLocation::RemoteArchive { site, .. } => {
+                !site.protocol.is_encrypted()
+            }
+            _ => false,
+        }
+    }
+
+    pub fn remote_session_id(&self) -> Option<SessionId> {
+        match &self.location {
+            PaneLocation::Remote { session_id, .. }
+            | PaneLocation::RemoteArchive { session_id, .. } => Some(*session_id),
+            _ => None,
+        }
     }
 
     pub fn base_local_dir(&self) -> PathBuf {
@@ -295,6 +446,7 @@ impl ExplorerPane {
                 .parent()
                 .map(Path::to_path_buf)
                 .unwrap_or_else(default_start_dir),
+            PaneLocation::Remote { .. } | PaneLocation::RemoteArchive { .. } => default_start_dir(),
         }
     }
 
@@ -334,11 +486,6 @@ impl ExplorerPane {
         self.checked.clear();
         self.focused = focused;
         self.editing_address = false;
-        self.address_input = if clean_sub.is_empty() {
-            archive_path.display().to_string()
-        } else {
-            format!("{}\\{}", archive_path.display(), clean_sub.replace('/', "\\"))
-        };
         self.location = PaneLocation::Archive {
             archive_path,
             summary,
@@ -346,97 +493,88 @@ impl ExplorerPane {
             subpath: clean_sub,
             passphrase,
         };
+        self.address_input = self.display_address();
+    }
+
+    pub fn open_remote_loaded(
+        &mut self,
+        session_id: SessionId,
+        site: SiteProfile,
+        remote_dir: String,
+        items: Vec<RemoteEntry>,
+        record_history: bool,
+    ) {
+        if record_history {
+            self.push_history();
+        }
+        let clean_dir = normalize_remote_path(&remote_dir);
+        let focused = items.first().map(|i| i.name.clone());
+        self.checked.clear();
+        self.focused = focused;
+        self.editing_address = false;
+        self.location = PaneLocation::Remote {
+            session_id,
+            site,
+            remote_dir: clean_dir,
+            items,
+            loading: false,
+            error: None,
+        };
+        self.address_input = self.display_address();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_remote_zip_loaded(
+        &mut self,
+        session_id: SessionId,
+        site: SiteProfile,
+        parent_remote_dir: String,
+        remote_zip_path: String,
+        remote_zip_size: u64,
+        summary: ArchiveSummary,
+        record_history: bool,
+    ) {
+        if record_history {
+            self.push_history();
+        }
+        let tree = ArchiveTree::from_summary(&summary);
+        let focused = tree.list_dir("").first().map(|i| i.name.clone());
+        self.checked.clear();
+        self.focused = focused;
+        self.editing_address = false;
+        self.location = PaneLocation::RemoteArchive {
+            session_id,
+            site,
+            parent_remote_dir,
+            remote_zip_path,
+            remote_zip_size,
+            summary,
+            tree,
+            subpath: String::new(),
+            passphrase: None,
+        };
+        self.address_input = self.display_address();
     }
 
     pub fn set_archive_subpath(&mut self, new_subpath: String, record_history: bool) {
         if record_history {
             self.push_history();
         }
-        if let PaneLocation::Archive {
-            archive_path,
-            tree,
-            subpath,
-            ..
-        } = &mut self.location
-        {
-            let clean = normalize_archive_path(&new_subpath);
-            *subpath = clean.clone();
-            self.checked.clear();
-            self.focused = tree.list_dir(&clean).first().map(|i| i.name.clone());
-            self.editing_address = false;
-            self.address_input = if clean.is_empty() {
-                archive_path.display().to_string()
-            } else {
-                format!("{}\\{}", archive_path.display(), clean.replace('/', "\\"))
-            };
-        }
-    }
-
-    pub fn navigate_up(&mut self) -> bool {
-        match &self.location {
+        match &mut self.location {
             PaneLocation::Archive {
-                archive_path,
-                subpath,
-                ..
+                tree, subpath, ..
+            }
+            | PaneLocation::RemoteArchive {
+                tree, subpath, ..
             } => {
-                if !subpath.is_empty() {
-                    let parent_sub = subpath
-                        .rsplit_once('/')
-                        .map(|(p, _)| p.to_owned())
-                        .unwrap_or_default();
-                    self.set_archive_subpath(parent_sub, true);
-                    true
-                } else if let Some(parent_dir) = archive_path.parent().map(Path::to_path_buf) {
-                    let arch_name = archive_path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned());
-                    self.navigate_local(parent_dir, true);
-                    if let Some(name) = arch_name {
-                        self.focused = Some(name);
-                    }
-                    true
-                } else {
-                    false
-                }
+                let clean = normalize_archive_path(&new_subpath);
+                *subpath = clean.clone();
+                self.checked.clear();
+                self.focused = tree.list_dir(&clean).first().map(|i| i.name.clone());
+                self.editing_address = false;
+                self.address_input = self.display_address();
             }
-            PaneLocation::Local { dir, .. } => {
-                if let Some(parent) = dir.parent().map(Path::to_path_buf) {
-                    let prev_name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
-                    self.navigate_local(parent, true);
-                    if let Some(name) = prev_name {
-                        self.focused = Some(name);
-                    }
-                    true
-                } else {
-                    false
-                }
-            }
-        }
-    }
-
-    pub fn refresh(&mut self) {
-        match &self.location {
-            PaneLocation::Local { dir, .. } => {
-                let d = dir.clone();
-                let prev_focus = self.focused.clone();
-                self.navigate_local(d, false);
-                if prev_focus.is_some() {
-                    self.focused = prev_focus;
-                }
-            }
-            PaneLocation::Archive {
-                archive_path,
-                subpath,
-                passphrase,
-                ..
-            } => {
-                let p = archive_path.clone();
-                let sub = subpath.clone();
-                let pw = passphrase.clone();
-                if let Ok(summary) = list_archive(&p, pw.as_ref()) {
-                    self.open_archive_loaded(p, summary, sub, pw, false);
-                }
-            }
+            _ => {}
         }
     }
 
@@ -462,7 +600,9 @@ impl ExplorerPane {
     }
 
     pub fn selected_archive_paths(&self) -> Vec<String> {
-        let PaneLocation::Archive { tree, subpath, .. } = &self.location else {
+        let (PaneLocation::Archive { tree, subpath, .. }
+        | PaneLocation::RemoteArchive { tree, subpath, .. }) = &self.location
+        else {
             return Vec::new();
         };
         let list = tree.list_dir(subpath);
@@ -476,6 +616,28 @@ impl ExplorerPane {
                 .find(|i| &i.name == foc)
                 .map(|i| vec![i.full_path.clone()])
                 .unwrap_or_default()
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub fn selected_remote_entries(&self) -> Vec<RemoteEntry> {
+        let PaneLocation::Remote { items, .. } = &self.location else {
+            return Vec::new();
+        };
+        if !self.checked.is_empty() {
+            items
+                .iter()
+                .filter(|i| self.checked.contains(&i.name))
+                .cloned()
+                .collect()
+        } else if let Some(foc) = &self.focused {
+            items
+                .iter()
+                .find(|i| &i.name == foc)
+                .cloned()
+                .into_iter()
+                .collect()
         } else {
             Vec::new()
         }
@@ -501,12 +663,13 @@ impl ExplorerPane {
                 }
                 None
             }
+            PaneLocation::Remote { .. } | PaneLocation::RemoteArchive { .. } => None,
         }
     }
 }
 
 // ============================================================================
-// Inspector Cache (Non-blocking Quick Preview & Checksums)
+// Inspector Cache (Non-blocking Quick Preview & Checksums for Local/Archive/Remote)
 // ============================================================================
 
 #[derive(Clone, PartialEq, Eq)]
@@ -515,6 +678,15 @@ pub enum InspectKey {
     Local(PathBuf),
     ArchiveEntry {
         archive: PathBuf,
+        full_path: String,
+    },
+    RemoteEntry {
+        session_id: SessionId,
+        full_path: String,
+    },
+    RemoteZipEntry {
+        session_id: SessionId,
+        remote_zip: String,
         full_path: String,
     },
 }
@@ -553,7 +725,7 @@ impl Default for InspectorData {
             filenames_encrypted: false,
             badge_label: "Ready".into(),
             badge_encrypted: false,
-            preview_text: "Select any file or archive entry to preview it without extracting."
+            preview_text: "Select any local file, archive entry, or remote item to preview."
                 .into(),
             crc_label: "CRC32: —".into(),
             sha_label: "SHA256: —".into(),
@@ -593,7 +765,7 @@ impl InspectorData {
         changed
     }
 
-    pub fn update_from_pane(&mut self, pane: &ExplorerPane) {
+    pub fn update_from_pane(&mut self, pane: &ExplorerPane, net: &NetManager) {
         match &pane.location {
             PaneLocation::Local { items, .. } => {
                 let Some(foc) = &pane.focused else {
@@ -753,6 +925,138 @@ impl InspectorData {
                     self.preview_rx = Some(prx);
                 }
             }
+            PaneLocation::Remote {
+                session_id,
+                site,
+                items,
+                ..
+            } => {
+                let Some(foc) = &pane.focused else {
+                    return;
+                };
+                let Some(item) = items.iter().find(|i| &i.name == foc) else {
+                    return;
+                };
+                let new_key = InspectKey::RemoteEntry {
+                    session_id: *session_id,
+                    full_path: item.full_path.clone(),
+                };
+                if self.key == new_key {
+                    return;
+                }
+                self.key = new_key;
+                self.name = item.name.clone();
+                self.display_path = site.format_uri(&item.full_path);
+                self.unpacked_label = if item.is_dir {
+                    "Remote Folder".into()
+                } else {
+                    format_bytes(item.size)
+                };
+                self.packed_label = item.format_permissions();
+                self.ratio_label = item.modified.clone();
+                self.method_label = site.protocol.short_badge().to_owned();
+                self.filenames_encrypted = site.protocol.is_encrypted();
+                self.filenames_label = if site.protocol.is_encrypted() {
+                    "Encrypted Transport".into()
+                } else {
+                    "⚠ Unencrypted FTP".into()
+                };
+                self.badge_encrypted = site.protocol.is_encrypted();
+                self.badge_label = if site.protocol.is_encrypted() {
+                    site.protocol.scheme().to_ascii_uppercase()
+                } else {
+                    "UNENCRYPTED".into()
+                };
+                self.crc_label = format!("Host: {}:{}", site.host, site.port);
+                self.sha_label = format!("Permissions: {}", item.format_permissions());
+                self.blake_label = if item.is_dir {
+                    "Remote Directory".into()
+                } else {
+                    "8 KiB live stream preview".into()
+                };
+                self.hash_rx = None;
+
+                if item.is_dir {
+                    self.preview_text = format!(
+                        "Remote directory on {} ({})",
+                        site.display_title(),
+                        item.full_path
+                    );
+                    self.preview_rx = None;
+                } else {
+                    self.preview_text = "Streaming 8 KiB preview from server…".into();
+                    self.preview_rx = net.spawn_remote_preview(
+                        *session_id,
+                        item.full_path.clone(),
+                        item.size,
+                        8 * 1024,
+                    );
+                }
+            }
+            PaneLocation::RemoteArchive {
+                session_id,
+                site,
+                remote_zip_path,
+                remote_zip_size,
+                tree,
+                subpath,
+                passphrase,
+                ..
+            } => {
+                let list = tree.list_dir(subpath);
+                let Some(item) = pane
+                    .focused
+                    .as_ref()
+                    .and_then(|f| list.iter().find(|i| &i.name == f))
+                    .or_else(|| list.first())
+                else {
+                    return;
+                };
+                let new_key = InspectKey::RemoteZipEntry {
+                    session_id: *session_id,
+                    remote_zip: remote_zip_path.clone(),
+                    full_path: item.full_path.clone(),
+                };
+                if self.key == new_key {
+                    return;
+                }
+                self.key = new_key;
+                self.name = item.name.clone();
+                self.display_path = format!("{}::/{}", site.format_uri(remote_zip_path), item.full_path);
+                self.unpacked_label = format_bytes(item.size);
+                self.packed_label = format_bytes(item.packed_size);
+                self.ratio_label = format!("{:.1}%", item.ratio_percent());
+                self.method_label = format!("Remote ZIP · {}", item.method);
+                self.filenames_encrypted = site.protocol.is_encrypted();
+                self.filenames_label = "Sparse Range Read".into();
+                self.badge_encrypted = item.encrypted;
+                self.badge_label = if item.encrypted { "AES-256" } else { "Remote ZIP" }.into();
+                self.crc_label = item
+                    .crc32
+                    .map(|c| format!("CRC32: {c:08X}"))
+                    .unwrap_or_else(|| "CRC32: —".into());
+                self.sha_label = "Central Directory Range Stream".into();
+                self.blake_label = format!("Archive Size: {}", format_bytes(*remote_zip_size));
+                self.hash_rx = None;
+
+                if item.is_dir {
+                    self.preview_text = format!(
+                        "Virtual folder inside remote ZIP ({} files)",
+                        item.child_files
+                    );
+                    self.preview_rx = None;
+                } else {
+                    self.preview_text = "Streaming entry range from remote ZIP…".into();
+                    self.preview_rx = net.spawn_remote_zip_entry_preview(
+                        *session_id,
+                        remote_zip_path.clone(),
+                        *remote_zip_size,
+                        item.full_path.clone(),
+                        passphrase.clone(),
+                        8 * 1024,
+                    );
+                }
+            }
         }
     }
 }
@@ -894,6 +1198,141 @@ pub struct UnlockModalState {
     pub focus_input: bool,
 }
 
+/// Site Manager & Quick-Connect Modal state (FTP / FTPS / SFTP / SSH).
+#[derive(Default)]
+pub struct SiteManagerModalState {
+    pub open: bool,
+    pub selected_site_id: Option<String>,
+    pub draft: SiteProfile,
+    pub password_input: String,
+    pub key_file_input: String,
+    pub inline_key_input: String,
+    pub auth_choice: usize,
+    pub show_secret: bool,
+    pub error: Option<String>,
+}
+
+impl SiteManagerModalState {
+    pub fn load_site(&mut self, site: &SiteProfile) {
+        self.selected_site_id = Some(site.id.clone());
+        self.draft = site.clone();
+        self.password_input = site.secret.expose().to_owned();
+        self.inline_key_input = site.inline_private_key.expose().to_owned();
+        match &site.auth {
+            AuthConfig::Password => {
+                self.auth_choice = 0;
+                self.key_file_input.clear();
+            }
+            AuthConfig::SshAgent => {
+                self.auth_choice = 1;
+                self.key_file_input.clear();
+            }
+            AuthConfig::PrivateKeyFile { key_path } => {
+                self.auth_choice = 2;
+                self.key_file_input = key_path.display().to_string();
+            }
+            AuthConfig::PrivateKeyInline => {
+                self.auth_choice = 3;
+                self.key_file_input.clear();
+            }
+            AuthConfig::Anonymous => {
+                self.auth_choice = 4;
+                self.key_file_input.clear();
+            }
+        }
+        self.error = None;
+    }
+
+    pub fn build_profile(&self) -> Result<SiteProfile, String> {
+        let host = self.draft.host.trim();
+        if host.is_empty() {
+            return Err("Enter a server hostname or IP address.".into());
+        }
+        let auth = match self.auth_choice {
+            1 => AuthConfig::SshAgent,
+            2 => {
+                let p = self.key_file_input.trim();
+                if p.is_empty() {
+                    return Err("Select an SSH private key file.".into());
+                }
+                AuthConfig::PrivateKeyFile {
+                    key_path: PathBuf::from(p),
+                }
+            }
+            3 => {
+                if self.inline_key_input.trim().is_empty() {
+                    return Err("Paste an OpenSSH / PEM private key.".into());
+                }
+                AuthConfig::PrivateKeyInline
+            }
+            4 => AuthConfig::Anonymous,
+            _ => AuthConfig::Password,
+        };
+
+        let mut profile = self.draft.clone();
+        profile.host = host.to_owned();
+        profile.username = profile.username.trim().to_owned();
+        profile.auth = auth;
+        profile.secret = SecretText::new(self.password_input.clone());
+        profile.inline_private_key = SecretText::new(self.inline_key_input.clone());
+        if profile.default_remote_dir.trim().is_empty() {
+            profile.default_remote_dir = "/".to_owned();
+        }
+        Ok(profile)
+    }
+}
+
+/// SSH Host-Key TOFU / MITM verification prompt.
+pub struct HostKeyPromptState {
+    pub challenge: HostKeyChallenge,
+    pub pending_site: SiteProfile,
+    pub explicit_dir: Option<String>,
+    pub target_secondary_pane: bool,
+    pub connect_both_panes: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaultModalMode {
+    Unlock,
+    EnableMasterPassphrase,
+}
+
+pub struct VaultPassphraseModalState {
+    pub open: bool,
+    pub mode: VaultModalMode,
+    pub passphrase: String,
+    pub confirm: String,
+    pub error: Option<String>,
+}
+
+impl Default for VaultPassphraseModalState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            mode: VaultModalMode::Unlock,
+            passphrase: String::new(),
+            confirm: String::new(),
+            error: None,
+        }
+    }
+}
+
+pub struct RemoteMkdirModalState {
+    pub session_id: SessionId,
+    pub parent_dir: String,
+    pub folder_name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TransferFilterTab {
+    #[default]
+    All,
+    Active,
+    Queued,
+    Completed,
+    Failed,
+}
+
 pub struct Toast {
     pub message: String,
     pub expires_at: Instant,
@@ -918,6 +1357,16 @@ pub struct ZipCatApp {
     pub filter: String,
     pub inspector: InspectorData,
 
+    pub net: NetManager,
+    pub vault: CredentialVault,
+    pub site_modal: SiteManagerModalState,
+    pub host_key_modal: Option<HostKeyPromptState>,
+    pub vault_modal: VaultPassphraseModalState,
+    pub remote_mkdir_modal: Option<RemoteMkdirModalState>,
+    pub transfer_filter: TransferFilterTab,
+    pub pending_both_panes_connect: bool,
+    last_transfer_gen: u64,
+
     pub compress_modal: CompressModalState,
     pub extract_modal: ExtractModalState,
     pub encrypt_modal: EncryptModalState,
@@ -941,6 +1390,10 @@ impl ZipCatApp {
             .map(|p| p.path)
             .unwrap_or_else(|| start_dir.clone());
 
+        let net = NetManager::new();
+        net.transfers.set_max_workers(prefs.concurrent_transfers);
+        let vault = CredentialVault::load_default();
+
         let mut app = Self {
             prefs,
             shell_registered: zipcat_sys::is_shell_extension_registered(),
@@ -953,6 +1406,15 @@ impl ZipCatApp {
             pinned: user_pinned_folders(),
             filter: String::new(),
             inspector: InspectorData::default(),
+            net,
+            vault,
+            site_modal: SiteManagerModalState::default(),
+            host_key_modal: None,
+            vault_modal: VaultPassphraseModalState::default(),
+            remote_mkdir_modal: None,
+            transfer_filter: TransferFilterTab::All,
+            pending_both_panes_connect: false,
+            last_transfer_gen: 0,
             compress_modal: CompressModalState::default(),
             extract_modal: ExtractModalState::default(),
             encrypt_modal: EncryptModalState::default(),
@@ -979,6 +1441,695 @@ impl ZipCatApp {
         app
     }
 
+    pub fn open_site_manager(&mut self) {
+        if self.vault.is_locked() {
+            self.vault_modal = VaultPassphraseModalState {
+                open: true,
+                mode: VaultModalMode::Unlock,
+                passphrase: String::new(),
+                confirm: String::new(),
+                error: None,
+            };
+        }
+        if self.site_modal.draft.host.is_empty()
+            && let Some(first) = self.vault.sites().first().cloned()
+        {
+            self.site_modal.load_site(&first);
+        }
+        self.site_modal.open = true;
+    }
+
+    pub fn connect_site(
+        &mut self,
+        site: SiteProfile,
+        explicit_dir: Option<String>,
+        target_secondary_pane: bool,
+        both_panes: bool,
+    ) {
+        self.pending_both_panes_connect = both_panes;
+        if both_panes && !self.prefs.dual_pane {
+            self.prefs.dual_pane = true;
+            self.prefs.save();
+        }
+        let dir_preview = explicit_dir
+            .clone()
+            .unwrap_or_else(|| site.default_remote_dir.clone());
+        let pane = if target_secondary_pane {
+            &mut self.secondary_pane
+        } else {
+            &mut self.tabs[self.active_tab]
+        };
+        pane.location = PaneLocation::Remote {
+            session_id: 0,
+            site: site.clone(),
+            remote_dir: normalize_remote_path(&dir_preview),
+            items: Vec::new(),
+            loading: true,
+            error: None,
+        };
+        pane.address_input = pane.display_address();
+        self.net
+            .connect_async(site, explicit_dir, target_secondary_pane);
+    }
+
+    /// Navigate a remote pane to a new directory asynchronously.
+    pub fn navigate_remote_dir(
+        &mut self,
+        session_id: SessionId,
+        remote_dir: String,
+        pane_is_secondary: bool,
+        record_history: bool,
+    ) {
+        let clean = normalize_remote_path(&remote_dir);
+        let pane = if pane_is_secondary {
+            &mut self.secondary_pane
+        } else {
+            &mut self.tabs[self.active_tab]
+        };
+        if record_history {
+            pane.push_history();
+        }
+        match &mut pane.location {
+            PaneLocation::Remote {
+                remote_dir: cur_dir,
+                loading,
+                error,
+                ..
+            } => {
+                *cur_dir = clean.clone();
+                *loading = true;
+                *error = None;
+            }
+            PaneLocation::RemoteArchive { site, .. } => {
+                let site_c = site.clone();
+                pane.location = PaneLocation::Remote {
+                    session_id,
+                    site: site_c,
+                    remote_dir: clean.clone(),
+                    items: Vec::new(),
+                    loading: true,
+                    error: None,
+                };
+            }
+            _ => {}
+        }
+        pane.checked.clear();
+        pane.editing_address = false;
+        pane.address_input = pane.display_address();
+        self.net.list_dir_async(session_id, clean, pane_is_secondary);
+    }
+
+    /// One-click mount of the **same** connected remote server into the opposite Dual-Pane view
+    /// so users can browse two remote folders side-by-side and run instant server-side Copy/Move!
+    pub fn clone_remote_to_other_pane(&mut self, from_secondary: bool) {
+        let src_pane = if from_secondary {
+            &self.secondary_pane
+        } else {
+            &self.tabs[self.active_tab]
+        };
+        let (session_id, site, remote_dir, items) = match &src_pane.location {
+            PaneLocation::Remote {
+                session_id,
+                site,
+                remote_dir,
+                items,
+                ..
+            } => (*session_id, site.clone(), remote_dir.clone(), items.clone()),
+            PaneLocation::RemoteArchive {
+                session_id,
+                site,
+                parent_remote_dir,
+                ..
+            } => (
+                *session_id,
+                site.clone(),
+                parent_remote_dir.clone(),
+                Vec::new(),
+            ),
+            _ => return,
+        };
+
+        if !self.prefs.dual_pane {
+            self.prefs.dual_pane = true;
+            self.prefs.save();
+        }
+
+        let target_is_sec = !from_secondary;
+        let dst_pane = if target_is_sec {
+            &mut self.secondary_pane
+        } else {
+            &mut self.tabs[self.active_tab]
+        };
+        dst_pane.open_remote_loaded(session_id, site.clone(), remote_dir.clone(), items, true);
+        self.net
+            .list_dir_async(session_id, remote_dir, target_is_sec);
+        self.show_toast(format!(
+            "Opened {} in both panes — Copy & Move now execute instantaneously server-side",
+            site.display_title()
+        ));
+    }
+
+    /// Returns `true` when Dual-Pane mode is active and both Left and Right panes are connected
+    /// to the **exact same remote server** (enabling instant server-side Copy/Move!).
+    pub fn both_panes_on_same_server(&self) -> bool {
+        if !self.prefs.dual_pane {
+            return false;
+        }
+        let (Some(a), Some(b)) = (
+            self.secondary_pane.remote_session_id(),
+            self.tabs[self.active_tab].remote_session_id(),
+        ) else {
+            return false;
+        };
+        a > 0 && b > 0 && self.net.are_same_server(a, b)
+    }
+
+    /// Navigate via the Windows-Explorer-style Address Bar (`C:\...`, `%APPDATA%`,
+    /// `D:\backup.7z\inner`, `/var/log`, `sftp://user@host:22/path`, `ftps://...`, `ftp://...`).
+    pub fn navigate_from_address_bar(&mut self, raw_input: String, pane_is_secondary: bool) {
+        let trimmed = raw_input.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+
+        // 1. Remote URI (`sftp://`, `ssh://`, `ftps://`, `ftpsi://`, `ftp://`)
+        if let Some(uri) = parse_remote_uri(trimmed) {
+            // Check if current or opposite pane already holds an active session for this host
+            for existing_id in [
+                self.tabs[self.active_tab].remote_session_id(),
+                self.secondary_pane.remote_session_id(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if let Some(conn) = self.net.get_connection(existing_id) {
+                    let s = conn.site();
+                    if s.protocol == uri.protocol
+                        && s.host.eq_ignore_ascii_case(&uri.host)
+                        && s.port == uri.port
+                        && uri
+                            .username
+                            .as_deref()
+                            .is_none_or(|u| s.username.eq_ignore_ascii_case(u))
+                    {
+                        let pane = if pane_is_secondary {
+                            &mut self.secondary_pane
+                        } else {
+                            &mut self.tabs[self.active_tab]
+                        };
+                        pane.open_remote_loaded(
+                            existing_id,
+                            s.clone(),
+                            uri.path.clone(),
+                            Vec::new(),
+                            true,
+                        );
+                        self.navigate_remote_dir(existing_id, uri.path, pane_is_secondary, false);
+                        return;
+                    }
+                }
+            }
+
+            // Check encrypted Vault for a matching saved profile
+            if let Some(saved) = self.vault.find_matching_site(
+                uri.protocol,
+                &uri.host,
+                uri.port,
+                uri.username.as_deref(),
+            ) {
+                self.connect_site(saved, Some(uri.path), pane_is_secondary, false);
+                return;
+            }
+
+            // Anonymous FTP shortcut (`ftp://mirror.org/pub` with no username) -> connect directly!
+            if uri.protocol == ProtocolKind::Ftp && uri.username.is_none() {
+                let anon = SiteProfile {
+                    label: uri.host.clone(),
+                    protocol: ProtocolKind::Ftp,
+                    host: uri.host,
+                    port: uri.port,
+                    username: "anonymous".into(),
+                    auth: AuthConfig::Anonymous,
+                    default_remote_dir: uri.path.clone(),
+                    ..Default::default()
+                };
+                self.connect_site(anon, Some(uri.path), pane_is_secondary, false);
+                return;
+            }
+
+            // Otherwise open Quick-Connect pre-populated with this exact URI
+            let draft = SiteProfile {
+                label: uri.host.clone(),
+                protocol: uri.protocol,
+                host: uri.host,
+                port: uri.port,
+                username: uri.username.unwrap_or_default(),
+                default_remote_dir: uri.path,
+                ..Default::default()
+            };
+            self.site_modal.load_site(&draft);
+            self.site_modal.selected_site_id = None;
+            self.site_modal.open = true;
+            return;
+        }
+
+        // 2. POSIX remote path (`/var/backups`) typed while inside a Remote pane
+        let cur_remote_sess = if pane_is_secondary {
+            self.secondary_pane.remote_session_id()
+        } else {
+            self.tabs[self.active_tab].remote_session_id()
+        };
+        if let Some(sess_id) = cur_remote_sess
+            && trimmed.starts_with('/')
+        {
+            self.navigate_remote_dir(sess_id, trimmed.to_owned(), pane_is_secondary, true);
+            return;
+        }
+
+        // 3. Expand Windows `%ENV%` / `~` and resolve local folder, archive, or `archive.7z\subpath`
+        let expanded = expand_windows_env_path(trimmed);
+        let candidate = PathBuf::from(&expanded);
+        if candidate.is_dir() {
+            let pane = if pane_is_secondary {
+                &mut self.secondary_pane
+            } else {
+                &mut self.tabs[self.active_tab]
+            };
+            pane.navigate_local(candidate, true);
+            self.sync_inspector();
+            return;
+        }
+        if candidate.is_file() {
+            if ArchiveFormat::from_path(&candidate).is_some() {
+                self.try_enter_archive(candidate, None, pane_is_secondary);
+            } else if let Some(parent) = candidate.parent() {
+                let focus_name = candidate
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned());
+                let pane = if pane_is_secondary {
+                    &mut self.secondary_pane
+                } else {
+                    &mut self.tabs[self.active_tab]
+                };
+                pane.navigate_local(parent.to_path_buf(), true);
+                pane.focused = focus_name;
+                self.sync_inspector();
+            }
+            return;
+        }
+
+        // Check if an ancestor of `candidate` is an archive file (`C:\data\release.7z\bin\app`)
+        let mut probe = candidate.as_path();
+        while let Some(parent) = probe.parent() {
+            if parent.is_file() && ArchiveFormat::from_path(parent).is_some() {
+                let sub = candidate
+                    .strip_prefix(parent)
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                if let Ok(summary) = list_archive(parent, None) {
+                    let pane = if pane_is_secondary {
+                        &mut self.secondary_pane
+                    } else {
+                        &mut self.tabs[self.active_tab]
+                    };
+                    pane.open_archive_loaded(parent.to_path_buf(), summary, sub, None, true);
+                    self.sync_inspector();
+                    return;
+                }
+            }
+            probe = parent;
+        }
+
+        self.show_toast(format!("Path not found: {trimmed}"));
+    }
+
+    pub fn navigate_pane_up(&mut self, pane_is_secondary: bool) {
+        let action = {
+            let pane = if pane_is_secondary {
+                &self.secondary_pane
+            } else {
+                &self.tabs[self.active_tab]
+            };
+            match &pane.location {
+                PaneLocation::Remote {
+                    session_id,
+                    remote_dir,
+                    ..
+                } => parent_remote_path(remote_dir).map(|p| (*session_id, p)),
+                PaneLocation::RemoteArchive {
+                    session_id,
+                    parent_remote_dir,
+                    subpath,
+                    ..
+                } => {
+                    if subpath.is_empty() {
+                        Some((*session_id, parent_remote_dir.clone()))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        };
+
+        if let Some((sess_id, parent_remote)) = action {
+            self.navigate_remote_dir(sess_id, parent_remote, pane_is_secondary, true);
+            return;
+        }
+
+        let pane = if pane_is_secondary {
+            &mut self.secondary_pane
+        } else {
+            &mut self.tabs[self.active_tab]
+        };
+        match &pane.location {
+            PaneLocation::Archive {
+                archive_path,
+                subpath,
+                ..
+            } => {
+                if !subpath.is_empty() {
+                    let parent_sub = subpath
+                        .rsplit_once('/')
+                        .map(|(p, _)| p.to_owned())
+                        .unwrap_or_default();
+                    pane.set_archive_subpath(parent_sub, true);
+                } else if let Some(parent_dir) = archive_path.parent().map(Path::to_path_buf) {
+                    let arch_name = archive_path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned());
+                    pane.navigate_local(parent_dir, true);
+                    pane.focused = arch_name;
+                }
+            }
+            PaneLocation::RemoteArchive { subpath, .. } if !subpath.is_empty() => {
+                let parent_sub = subpath
+                    .rsplit_once('/')
+                    .map(|(p, _)| p.to_owned())
+                    .unwrap_or_default();
+                pane.set_archive_subpath(parent_sub, true);
+            }
+            PaneLocation::Local { dir, .. } => {
+                if let Some(parent) = dir.parent().map(Path::to_path_buf) {
+                    let prev_name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
+                    pane.navigate_local(parent, true);
+                    pane.focused = prev_name;
+                }
+            }
+            _ => {}
+        }
+        self.sync_inspector();
+    }
+
+    pub fn refresh_pane(&mut self, pane_is_secondary: bool) {
+        let remote_target = {
+            let pane = if pane_is_secondary {
+                &self.secondary_pane
+            } else {
+                &self.tabs[self.active_tab]
+            };
+            match &pane.location {
+                PaneLocation::Remote {
+                    session_id,
+                    remote_dir,
+                    ..
+                } => Some((*session_id, remote_dir.clone())),
+                _ => None,
+            }
+        };
+
+        if let Some((sess_id, r_dir)) = remote_target {
+            if sess_id > 0 {
+                self.navigate_remote_dir(sess_id, r_dir, pane_is_secondary, false);
+            }
+            return;
+        }
+
+        let pane = if pane_is_secondary {
+            &mut self.secondary_pane
+        } else {
+            &mut self.tabs[self.active_tab]
+        };
+        match &pane.location {
+            PaneLocation::Local { dir, .. } => {
+                let d = dir.clone();
+                let prev_focus = pane.focused.clone();
+                pane.navigate_local(d, false);
+                if prev_focus.is_some() {
+                    pane.focused = prev_focus;
+                }
+            }
+            PaneLocation::Archive {
+                archive_path,
+                subpath,
+                passphrase,
+                ..
+            } => {
+                let p = archive_path.clone();
+                let sub = subpath.clone();
+                let pw = passphrase.clone();
+                if let Ok(summary) = list_archive(&p, pw.as_ref()) {
+                    pane.open_archive_loaded(p, summary, sub, pw, false);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Execute Dual-Pane transfer from `from_secondary` pane to the opposite pane.
+    /// Automatically detects **same-server remote pairs** to send instant server-side
+    /// Copy/Move signals without downloading or uploading locally!
+    pub fn execute_dual_pane_transfer(&mut self, from_secondary: bool, is_move: bool) {
+        if !self.prefs.dual_pane {
+            self.show_toast("Enable Dual Pane mode to transfer between panes");
+            return;
+        }
+
+        let (src_pane, dst_pane) = if from_secondary {
+            (&self.secondary_pane, &self.tabs[self.active_tab])
+        } else {
+            (&self.tabs[self.active_tab], &self.secondary_pane)
+        };
+
+        match (&src_pane.location, &dst_pane.location) {
+            // 1. Remote -> Remote (Same Server => Instant Server-Side Signal; Different => Zero-Disk RAM Relay)
+            (
+                PaneLocation::Remote {
+                    session_id: src_sess,
+                    ..
+                },
+                PaneLocation::Remote {
+                    session_id: dst_sess,
+                    remote_dir: dst_dir,
+                    ..
+                },
+            ) => {
+                let entries = src_pane.selected_remote_entries();
+                if entries.is_empty() {
+                    self.show_toast("Select one or more remote items to transfer");
+                    return;
+                }
+                let dst_dir = dst_dir.clone();
+                let s_id = *src_sess;
+                let d_id = *dst_sess;
+                if self.net.are_same_server(s_id, d_id) {
+                    self.net
+                        .execute_server_side_transfer(s_id, entries, dst_dir, is_move);
+                } else {
+                    let (Some(src_conn), Some(dst_conn)) = (
+                        self.net.get_connection(s_id),
+                        self.net.get_connection(d_id),
+                    ) else {
+                        return;
+                    };
+                    self.prefs.show_transfer_drawer = true;
+                    self.net.transfers.enqueue(TransferRequest::RemoteRelay {
+                        src_conn,
+                        dst_conn,
+                        entries,
+                        remote_dest_dir: dst_dir,
+                    });
+                }
+            }
+            // 2. Local -> Remote (Multi-threaded Upload)
+            (
+                PaneLocation::Local { .. },
+                PaneLocation::Remote {
+                    session_id,
+                    remote_dir,
+                    ..
+                },
+            ) => {
+                let local_paths = src_pane.selected_local_paths();
+                if local_paths.is_empty() {
+                    self.show_toast("Select local files or folders to upload");
+                    return;
+                }
+                let Some(conn) = self.net.get_connection(*session_id) else {
+                    return;
+                };
+                self.prefs.show_transfer_drawer = true;
+                self.net.transfers.enqueue(TransferRequest::Upload {
+                    conn,
+                    local_paths,
+                    remote_dest_dir: remote_dir.clone(),
+                    conflict: self.prefs.transfer_conflict_policy,
+                });
+            }
+            // 3. Remote -> Local (Multi-threaded Download + Segmented Large Files + .zcpart Resume)
+            (
+                PaneLocation::Remote { session_id, .. },
+                PaneLocation::Local { dir: local_dir, .. },
+            ) => {
+                let entries = src_pane.selected_remote_entries();
+                if entries.is_empty() {
+                    self.show_toast("Select remote files or folders to download");
+                    return;
+                }
+                let Some(conn) = self.net.get_connection(*session_id) else {
+                    return;
+                };
+                self.prefs.show_transfer_drawer = true;
+                self.net.transfers.enqueue(TransferRequest::Download {
+                    conn,
+                    entries,
+                    local_dest_dir: local_dir.clone(),
+                    conflict: self.prefs.transfer_conflict_policy,
+                    preserve_motw: self.prefs.preserve_motw,
+                });
+            }
+            // 4. Local Archive -> Remote (Zero-Temp-Disk Decrypted Stream Upload!)
+            (
+                PaneLocation::Archive {
+                    archive_path,
+                    passphrase,
+                    ..
+                },
+                PaneLocation::Remote {
+                    session_id,
+                    remote_dir,
+                    ..
+                },
+            ) => {
+                let Some(dst_conn) = self.net.get_connection(*session_id) else {
+                    return;
+                };
+                let sel = src_pane.selected_archive_paths();
+                let selected_entries = if sel.is_empty() { None } else { Some(sel) };
+                self.prefs.show_transfer_drawer = true;
+                self.net.transfers.enqueue(TransferRequest::ArchiveToRemote {
+                    archive_path: archive_path.clone(),
+                    passphrase: passphrase.clone(),
+                    selected_entries,
+                    dst_conn,
+                    remote_dest_dir: remote_dir.clone(),
+                });
+                self.show_toast("Streaming archive entries directly to remote server…");
+            }
+            // 5. Remote -> Local Folder as New Compressed Archive (or into open Archive)
+            (
+                PaneLocation::Remote { session_id, .. },
+                PaneLocation::Archive {
+                    archive_path,
+                    summary,
+                    passphrase,
+                    ..
+                },
+            ) => {
+                let entries = src_pane.selected_remote_entries();
+                if entries.is_empty() {
+                    self.show_toast("Select remote items to pack into archive");
+                    return;
+                }
+                let Some(src_conn) = self.net.get_connection(*session_id) else {
+                    return;
+                };
+                let create_opts = CreateOptions {
+                    format: summary.format,
+                    level: CompressionLevel::Normal,
+                    threads: self.prefs.default_threads,
+                    encryption: EncryptOptions {
+                        passphrase: passphrase.clone(),
+                        encrypt_filenames: summary.headers_encrypted,
+                    },
+                    split_volume_bytes: None,
+                };
+                self.prefs.show_transfer_drawer = true;
+                self.net.transfers.enqueue(TransferRequest::RemoteToArchive {
+                    src_conn,
+                    entries,
+                    dest_archive_path: archive_path.clone(),
+                    create_opts,
+                });
+            }
+            // 6. Local -> Archive
+            (
+                PaneLocation::Local { .. },
+                PaneLocation::Archive {
+                    archive_path,
+                    subpath,
+                    passphrase,
+                    ..
+                },
+            ) => {
+                let paths = src_pane.selected_local_paths();
+                let arch = archive_path.clone();
+                let sub = subpath.clone();
+                let pw = passphrase.clone();
+                self.transfer_local_into_archive(paths, arch, sub, pw);
+            }
+            // 7. Archive -> Local (Quick Extract Selected into Other Pane's Local Folder)
+            (
+                PaneLocation::Archive {
+                    archive_path,
+                    passphrase,
+                    ..
+                },
+                PaneLocation::Local { dir: dest_dir, .. },
+            ) => {
+                let arch = archive_path.clone();
+                let pw = passphrase.clone();
+                let dest = dest_dir.clone();
+                self.quick_extract_archive(arch, dest, pw);
+            }
+            // 8. Local -> Local Copy / Move
+            (PaneLocation::Local { .. }, PaneLocation::Local { dir: dst_dir, .. }) => {
+                let paths = src_pane.selected_local_paths();
+                if paths.is_empty() {
+                    self.show_toast("Select local items to transfer");
+                    return;
+                }
+                let dst_dir = dst_dir.clone();
+                let mut count = 0usize;
+                for p in paths {
+                    if let Some(name) = p.file_name() {
+                        let tgt = dst_dir.join(name);
+                        if p == tgt {
+                            continue;
+                        }
+                        let ok = if is_move {
+                            fs::rename(&p, &tgt).is_ok()
+                        } else if p.is_file() {
+                            fs::copy(&p, &tgt).is_ok()
+                        } else {
+                            copy_local_dir_recursive(&p, &tgt).is_ok()
+                        };
+                        if ok {
+                            count += 1;
+                        }
+                    }
+                }
+                self.refresh_pane(false);
+                self.refresh_pane(true);
+                self.show_toast(format!(
+                    "{} {count} local item(s)",
+                    if is_move { "Moved" } else { "Copied" }
+                ));
+            }
+            _ => {}
+        }
+    }
+
     fn open_initial_path(&mut self, path: PathBuf) {
         if path.is_dir() {
             self.tabs[0].navigate_local(path, false);
@@ -998,7 +2149,6 @@ impl ZipCatApp {
         if paths.is_empty() {
             return;
         }
-        // Navigate the background explorer tab to the directory where the user right-clicked
         let context_dir = if paths.len() == 1 && paths[0].is_dir() && verb == "open" {
             paths[0].clone()
         } else {
@@ -1073,7 +2223,6 @@ impl ZipCatApp {
             }
             "compress-dialog" | "compress-encrypt-dialog" => {
                 let focus_enc = verb == "compress-encrypt-dialog";
-                // Background folder right-click passes the directory itself when creating a new archive
                 let is_bg_dir =
                     paths.len() == 1 && paths[0].is_dir() && paths[0] == context_dir;
                 let inputs = if is_bg_dir { Vec::new() } else { paths };
@@ -1296,16 +2445,18 @@ impl ZipCatApp {
         }
         let pane_is_sec = self.prefs.dual_pane && self.secondary_focused;
         if pane_is_sec {
-            self.inspector.update_from_pane(&self.secondary_pane);
+            self.inspector
+                .update_from_pane(&self.secondary_pane, &self.net);
         } else {
-            self.inspector.update_from_pane(&self.tabs[self.active_tab]);
+            self.inspector
+                .update_from_pane(&self.tabs[self.active_tab], &self.net);
         }
     }
 
     pub fn show_toast(&mut self, msg: impl Into<String>) {
         self.toast = Some(Toast {
             message: msg.into(),
-            expires_at: Instant::now() + Duration::from_millis(2600),
+            expires_at: Instant::now() + Duration::from_millis(3000),
         });
     }
 
@@ -1322,7 +2473,6 @@ impl ZipCatApp {
             return;
         }
         if self.tabs.len() == 1 {
-            // If the sole tab is inside an archive, closing it steps cleanly out to its parent folder
             if let PaneLocation::Archive { archive_path, .. } = &self.tabs[0].location
                 && let Some(parent) = archive_path.parent().map(Path::to_path_buf)
             {
@@ -1331,6 +2481,9 @@ impl ZipCatApp {
                     .map(|n| n.to_string_lossy().into_owned());
                 self.tabs[0].navigate_local(parent, true);
                 self.tabs[0].focused = arch_name;
+                self.sync_inspector();
+            } else if self.tabs[0].is_remote() {
+                self.tabs[0].navigate_local(default_start_dir(), true);
                 self.sync_inspector();
             }
             return;
@@ -1342,6 +2495,37 @@ impl ZipCatApp {
             self.active_tab = self.tabs.len() - 1;
         }
         self.sync_inspector();
+    }
+
+    pub fn disconnect_pane_remote(&mut self, pane_is_secondary: bool) {
+        let sess_id = if pane_is_secondary {
+            self.secondary_pane.remote_session_id()
+        } else {
+            self.tabs[self.active_tab].remote_session_id()
+        };
+
+        let pane = if pane_is_secondary {
+            &mut self.secondary_pane
+        } else {
+            &mut self.tabs[self.active_tab]
+        };
+        pane.navigate_local(default_start_dir(), true);
+
+        // Only close the underlying socket if no other pane/tab is still browsing that session!
+        if let Some(sid) = sess_id
+            && sid > 0
+        {
+            let still_used = self
+                .tabs
+                .iter()
+                .any(|t| t.remote_session_id() == Some(sid))
+                || (self.prefs.dual_pane && self.secondary_pane.remote_session_id() == Some(sid));
+            if !still_used {
+                self.net.disconnect_session(sid);
+            }
+        }
+        self.sync_inspector();
+        self.show_toast("Disconnected from remote server");
     }
 
     pub fn try_enter_archive(
@@ -1382,6 +2566,52 @@ impl ZipCatApp {
     }
 
     pub fn open_compress_dialog_for_selection(&mut self, focus_encrypt: bool) {
+        // If active pane is Remote, pack selected remote items into a local archive!
+        if let PaneLocation::Remote { session_id, .. } = &self.active_pane().location {
+            let entries = self.active_pane().selected_remote_entries();
+            if entries.is_empty() {
+                self.show_toast("Select remote files or folders to compress");
+                return;
+            }
+            let sid = *session_id;
+            let dest_base = if self.prefs.dual_pane {
+                if self.secondary_focused {
+                    self.tabs[self.active_tab].base_local_dir()
+                } else {
+                    self.secondary_pane.base_local_dir()
+                }
+            } else {
+                default_start_dir()
+            };
+            let default_name = format!("{}.7z", entries[0].name);
+            if let Some(target_arch) = rfd::FileDialog::new()
+                .set_title("Compress Remote Items to Local Archive")
+                .set_directory(&dest_base)
+                .set_file_name(&default_name)
+                .add_filter("Archives", &["7z", "zip", "tar.zst", "tar.gz", "tar"])
+                .save_file()
+                && let Some(src_conn) = self.net.get_connection(sid)
+            {
+                let fmt = ArchiveFormat::from_path(&target_arch).unwrap_or(ArchiveFormat::SevenZip);
+                let opts = CreateOptions {
+                    format: fmt,
+                    level: CompressionLevel::Normal,
+                    threads: self.prefs.default_threads,
+                    encryption: EncryptOptions::default(),
+                    split_volume_bytes: None,
+                };
+                self.prefs.show_transfer_drawer = true;
+                self.net.transfers.enqueue(TransferRequest::RemoteToArchive {
+                    src_conn,
+                    entries,
+                    dest_archive_path: target_arch,
+                    create_opts: opts,
+                });
+                self.show_toast("Downloading & compressing remote items…");
+            }
+            return;
+        }
+
         let inputs = self.active_pane().selected_local_paths();
         let base_dir = self.active_pane().base_local_dir();
         let stem = suggested_stem_for_inputs(&inputs, &base_dir);
@@ -1718,6 +2948,17 @@ impl ZipCatApp {
             return;
         }
         match &self.active_pane().location {
+            PaneLocation::Remote { session_id, .. } => {
+                let entries = self.active_pane().selected_remote_entries();
+                if entries.is_empty() {
+                    self.show_toast("Select one or more remote items to delete");
+                    return;
+                }
+                self.net.delete_entries_async(*session_id, entries);
+            }
+            PaneLocation::RemoteArchive { .. } => {
+                self.show_toast("Remote ZIP range view is read-only — download to edit");
+            }
             PaneLocation::Archive {
                 archive_path,
                 passphrase,
@@ -1767,7 +3008,8 @@ impl ZipCatApp {
                         deleted += 1;
                     }
                 }
-                self.active_pane_mut().refresh();
+                let is_sec = self.prefs.dual_pane && self.secondary_focused;
+                self.refresh_pane(is_sec);
                 self.sync_inspector();
                 self.show_toast(format!("Deleted {deleted} local item(s)"));
             }
@@ -1843,7 +3085,232 @@ impl ZipCatApp {
     }
 
     pub fn poll_background_tasks(&mut self, ctx: &eframe::egui::Context) {
+        if self.vault.check_idle_lock() {
+            self.show_toast("Credential vault auto-locked after idle timeout");
+            ctx.request_repaint();
+        }
+
         if self.prefs.show_inspector && self.inspector.poll() {
+            ctx.request_repaint();
+        }
+
+        // Poll asynchronous network session events
+        for ev in self.net.drain_events() {
+            match ev {
+                NetUiEvent::Connected {
+                    session_id,
+                    target_secondary_pane,
+                    site,
+                    remote_dir,
+                    items,
+                } => {
+                    let both = std::mem::take(&mut self.pending_both_panes_connect);
+                    let pane = if target_secondary_pane {
+                        &mut self.secondary_pane
+                    } else {
+                        &mut self.tabs[self.active_tab]
+                    };
+                    pane.open_remote_loaded(
+                        session_id,
+                        site.clone(),
+                        remote_dir.clone(),
+                        items.clone(),
+                        false,
+                    );
+                    if both {
+                        let other_pane = if target_secondary_pane {
+                            &mut self.tabs[self.active_tab]
+                        } else {
+                            &mut self.secondary_pane
+                        };
+                        other_pane.open_remote_loaded(
+                            session_id,
+                            site.clone(),
+                            remote_dir,
+                            items,
+                            false,
+                        );
+                    }
+                    self.site_modal.open = false;
+                    self.sync_inspector();
+                    let enc_note = if site.protocol.is_encrypted() {
+                        site.protocol.short_badge()
+                    } else {
+                        "⚠ UNENCRYPTED FTP"
+                    };
+                    self.show_toast(format!(
+                        "Connected to {} ({enc_note})",
+                        site.display_title()
+                    ));
+                    ctx.request_repaint();
+                }
+                NetUiEvent::ConnectFailed {
+                    target_secondary_pane,
+                    site,
+                    error,
+                } => {
+                    let both = std::mem::take(&mut self.pending_both_panes_connect);
+                    if let NetError::HostKeyUntrusted {
+                        host,
+                        port,
+                        algorithm,
+                        fingerprint,
+                        previous_fingerprint,
+                    } = error
+                    {
+                        let explicit_dir = Some(site.default_remote_dir.clone());
+                        self.host_key_modal = Some(HostKeyPromptState {
+                            challenge: HostKeyChallenge {
+                                host,
+                                port,
+                                algorithm,
+                                fingerprint_sha256: fingerprint,
+                                previous_fingerprint,
+                            },
+                            pending_site: site,
+                            explicit_dir,
+                            target_secondary_pane,
+                            connect_both_panes: both,
+                        });
+                    } else {
+                        let msg = error.to_string();
+                        let pane = if target_secondary_pane {
+                            &mut self.secondary_pane
+                        } else {
+                            &mut self.tabs[self.active_tab]
+                        };
+                        if let PaneLocation::Remote {
+                            loading,
+                            error: err_slot,
+                            ..
+                        } = &mut pane.location
+                        {
+                            *loading = false;
+                            *err_slot = Some(msg.clone());
+                        }
+                        self.site_modal.error = Some(msg.clone());
+                        self.show_toast(format!("Connection failed: {msg}"));
+                    }
+                    ctx.request_repaint();
+                }
+                NetUiEvent::DirListed {
+                    session_id,
+                    target_secondary_pane,
+                    remote_dir,
+                    result,
+                } => {
+                    let pane = if target_secondary_pane {
+                        &mut self.secondary_pane
+                    } else {
+                        &mut self.tabs[self.active_tab]
+                    };
+                    if let PaneLocation::Remote {
+                        session_id: cur_sid,
+                        remote_dir: cur_dir,
+                        items,
+                        loading,
+                        error,
+                        ..
+                    } = &mut pane.location
+                        && (*cur_sid == session_id || *cur_sid == 0)
+                    {
+                        *cur_sid = session_id;
+                        *cur_dir = remote_dir;
+                        *loading = false;
+                        match result {
+                            Ok(list) => {
+                                pane.focused = list.first().map(|i| i.name.clone());
+                                *items = list;
+                                *error = None;
+                            }
+                            Err(e) => {
+                                *error = Some(e.to_string());
+                            }
+                        }
+                        pane.address_input = pane.display_address();
+                    }
+                    self.sync_inspector();
+                    ctx.request_repaint();
+                }
+                NetUiEvent::RemoteZipOpened {
+                    session_id,
+                    target_secondary_pane,
+                    remote_zip_path,
+                    remote_zip_size,
+                    result,
+                } => {
+                    match result {
+                        Ok(summary) => {
+                            let pane = if target_secondary_pane {
+                                &mut self.secondary_pane
+                            } else {
+                                &mut self.tabs[self.active_tab]
+                            };
+                            let (site, parent_dir) = match &pane.location {
+                                PaneLocation::Remote {
+                                    site, remote_dir, ..
+                                } => (site.clone(), remote_dir.clone()),
+                                PaneLocation::RemoteArchive {
+                                    site,
+                                    parent_remote_dir,
+                                    ..
+                                } => (site.clone(), parent_remote_dir.clone()),
+                                _ => (SiteProfile::default(), "/".into()),
+                            };
+                            pane.open_remote_zip_loaded(
+                                session_id,
+                                site,
+                                parent_dir,
+                                remote_zip_path,
+                                remote_zip_size,
+                                summary,
+                                true,
+                            );
+                            self.sync_inspector();
+                            self.show_toast(
+                                "Opened remote ZIP via sparse Central-Directory range stream",
+                            );
+                        }
+                        Err(e) => {
+                            self.show_toast(format!("Failed to stream remote ZIP: {e}"));
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+                NetUiEvent::OperationDone {
+                    message,
+                    refresh_panes,
+                } => {
+                    if refresh_panes {
+                        self.refresh_pane(false);
+                        if self.prefs.dual_pane {
+                            self.refresh_pane(true);
+                        }
+                    }
+                    self.show_toast(message);
+                    ctx.request_repaint();
+                }
+                NetUiEvent::OperationFailed { error } => {
+                    self.show_toast(error);
+                    ctx.request_repaint();
+                }
+            }
+        }
+
+        // Keep Transfer Manager live at 30-60 FPS while active and auto-refresh panes on item completions
+        let t_snap = self.net.transfers.snapshot();
+        if t_snap.active_count > 0 || (t_snap.queued_count > 0 && !t_snap.paused) {
+            ctx.request_repaint_after(Duration::from_millis(40));
+        }
+        let cur_gen = self.net.transfers.completion_generation();
+        if cur_gen != self.last_transfer_gen {
+            self.last_transfer_gen = cur_gen;
+            if t_snap.active_count == 0 && t_snap.queued_count == 0 {
+                self.refresh_pane(false);
+                if self.prefs.dual_pane {
+                    self.refresh_pane(true);
+                }
+            }
             ctx.request_repaint();
         }
 
@@ -1892,8 +3359,10 @@ impl ZipCatApp {
                     archive_path,
                     count,
                 }) => {
-                    self.tabs[self.active_tab].refresh();
-                    self.secondary_pane.refresh();
+                    self.refresh_pane(false);
+                    if self.prefs.dual_pane {
+                        self.refresh_pane(true);
+                    }
                     self.sync_inspector();
                     let name = archive_path
                         .file_name()
@@ -1906,8 +3375,10 @@ impl ZipCatApp {
                     count,
                     open_after,
                 }) => {
-                    self.tabs[self.active_tab].refresh();
-                    self.secondary_pane.refresh();
+                    self.refresh_pane(false);
+                    if self.prefs.dual_pane {
+                        self.refresh_pane(true);
+                    }
                     self.sync_inspector();
                     self.show_toast(format!(
                         "Extracted {count} file(s) to {}",
@@ -1923,8 +3394,10 @@ impl ZipCatApp {
                     ));
                 }
                 Ok(JobCompletion::Modified { message }) => {
-                    self.tabs[self.active_tab].refresh();
-                    self.secondary_pane.refresh();
+                    self.refresh_pane(false);
+                    if self.prefs.dual_pane {
+                        self.refresh_pane(true);
+                    }
                     self.sync_inspector();
                     self.show_toast(message);
                 }
@@ -1948,7 +3421,62 @@ impl ZipCatApp {
                 }
             }
         }
+
+        let _ = join_remote_path;
     }
+}
+
+fn expand_windows_env_path(input: &str) -> String {
+    if let Some(rest) = input.strip_prefix('~')
+        && let Some(home) = std::env::var_os("USERPROFILE")
+    {
+        return format!("{}{rest}", PathBuf::from(home).display());
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '%' {
+            let mut var_name = String::new();
+            let mut closed = false;
+            for next in chars.by_ref() {
+                if next == '%' {
+                    closed = true;
+                    break;
+                }
+                var_name.push(next);
+            }
+            if closed
+                && !var_name.is_empty()
+                && let Ok(val) = std::env::var(&var_name)
+            {
+                out.push_str(&val);
+            } else {
+                out.push('%');
+                out.push_str(&var_name);
+                if closed {
+                    out.push('%');
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn copy_local_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let p = entry.path();
+        let target = dst.join(entry.file_name());
+        if p.is_dir() {
+            copy_local_dir_recursive(&p, &target)?;
+        } else {
+            fs::copy(&p, &target)?;
+        }
+    }
+    Ok(())
 }
 
 fn clean_archive_stem(archive_path: &Path) -> String {
