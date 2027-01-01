@@ -2,6 +2,12 @@
 
 All notable changes to **ZipCat** will be documented in this file.
 
+## [0.1.1] - BETA
+
+### Added
+- Silent background auto-updater on app launch (`zipcat-core::updater`) that checks GitHub Releases, downloads the matching MSI installer or Portable ZIP, verifies its SHA-256 checksum, and launches the upgrade automatically.
+- `zc update` CLI command (with `--check-only` flag) to check for and install updates from the terminal.
+
 ## [0.1.0] - BETA
 
 ### Added

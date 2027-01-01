@@ -9,7 +9,7 @@
   <em>Archiving, extraction, and AES-256 content + filename encryption — with a modern Obsidian &amp; Orange UI.</em>
 </p>
 
-> **Status: v0.1.0 (BETA)** — Active development. Core engine, CLI (`zc`), and native GUI (`zipcat`) are being built out rapidly.
+> **Status: v0.1.1 (BETA)** — Active development. Core engine, CLI (`zc`), silent auto-updater, and native GUI (`zipcat`) are live.
 
 ---
 
@@ -20,6 +20,7 @@
 - **Multi-Threaded Engine**: Powered by `rayon` and parallel codecs so compression, extraction, and verification saturate modern CPUs without freezing the UI.
 - **Content & Filename Encryption**: AES-256 encryption with **7z encrypted headers** (hiding filenames and folder structure without the passphrase), WinZip AES-256 for `.zip`, zeroized secret buffers, and automatic **ZipSlip** path-traversal protection.
 - **Obsidian & Orange UI**: Dark (default), True-Black OLED, and Light themes with native Windows `Segoe UI` typography.
+- **Silent Auto-Updater**: Automatically checks GitHub Releases on launch, verifies SHA-256 checksums, and upgrades seamlessly (supporting both MSI and Portable ZIP installations).
 
 ---
 
@@ -49,6 +50,9 @@ zc test backup.7z
 
 # Compute CRC32, SHA-256, and BLAKE3 hashes
 zc hash backup.7z
+
+# Check for and install updates
+zc update
 ```
 
 ---

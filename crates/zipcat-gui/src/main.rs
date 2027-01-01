@@ -3,11 +3,13 @@
 mod theme;
 
 use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
 
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
 use zipcat_core::archive::{extract_archive, list_archive, num_threads, test_archive};
 use zipcat_core::crypto::Passphrase;
+use zipcat_core::updater::{UpdateEvent, spawn_auto_update};
 use zipcat_core::{ArchiveSummary, RELEASE_CHANNEL};
 
 use crate::theme::AppTheme;
@@ -49,6 +51,8 @@ struct ZipCatApp {
     selected_index: Option<usize>,
     show_inspector: bool,
     status_message: String,
+    update_rx: Option<Receiver<UpdateEvent>>,
+    update_banner: Option<String>,
 }
 
 impl Default for ZipCatApp {
@@ -65,6 +69,8 @@ impl Default for ZipCatApp {
                 "Drop any .7z, .zip, .tar, .tar.gz, or .tar.zst archive onto this window · {} threads ready",
                 num_threads()
             ),
+            update_rx: Some(spawn_auto_update(env!("CARGO_PKG_VERSION"))),
+            update_banner: None,
         }
     }
 }
@@ -96,6 +102,34 @@ impl ZipCatApp {
 
 impl eframe::App for ZipCatApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Poll silent background auto-updater without blocking the UI
+        if let Some(rx) = &self.update_rx {
+            let mut finished = false;
+            while let Ok(ev) = rx.try_recv() {
+                match ev {
+                    UpdateEvent::Checking => {}
+                    UpdateEvent::UpToDate | UpdateEvent::Failed(_) => {
+                        finished = true;
+                    }
+                    UpdateEvent::Downloading { version } => {
+                        self.update_banner =
+                            Some(format!("Downloading ZipCat {version} update…"));
+                        ctx.request_repaint();
+                    }
+                    UpdateEvent::Installing { version } => {
+                        self.update_banner = Some(format!(
+                            "Installing ZipCat {version} — restarting automatically…"
+                        ));
+                        finished = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+            }
+            if finished {
+                self.update_rx = None;
+            }
+        }
+
         // Handle drag-and-drop archive opening
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
@@ -191,7 +225,11 @@ impl eframe::App for ZipCatApp {
         // Bottom Status Bar
         egui::TopBottomPanel::bottom("statusbar").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.weak(&self.status_message);
+                if let Some(banner) = &self.update_banner {
+                    ui.label(RichText::new(banner).strong().color(theme::ACCENT));
+                } else {
+                    ui.weak(&self.status_message);
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.weak(format!("{} threads", num_threads()));
                 });

@@ -2,6 +2,7 @@
 
 pub mod archive;
 pub mod crypto;
+pub mod updater;
 pub mod zipslip;
 
 use std::path::Path;
