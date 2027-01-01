@@ -1,0 +1,115 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to build (e.g. 0.1.0-beta); defaults to Cargo.toml version'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Determine version
+        id: meta
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          } elseif (-not [string]::IsNullOrWhiteSpace('${{ inputs.version }}')) {
+            $version = '${{ inputs.version }}'.TrimStart('v')
+          } else {
+            $toml = Get-Content Cargo.toml -Raw
+            $m = [regex]::Match($toml, '(?m)^version\s*=\s*"([^"]+)"')
+            if (-not $m.Success) { throw 'Could not read version from Cargo.toml' }
+            $version = $m.Groups[1].Value
+          }
+          $msiVersion = ($version -split '-')[0]
+          $isPrerelease = ($version -match 'alpha|beta|rc' -or $msiVersion.StartsWith('0.'))
+          "version=$version" | Out-File $env:GITHUB_OUTPUT -Append
+          "msi_version=$msiVersion" | Out-File $env:GITHUB_OUTPUT -Append
+          "prerelease=$($isPrerelease.ToString().ToLowerInvariant())" | Out-File $env:GITHUB_OUTPUT -Append
+          Write-Host "Building ZipCat v$version (MSI $msiVersion, prerelease=$isPrerelease)"
+
+      - name: Test workspace
+        run: cargo test --workspace
+
+      - name: Build release binaries
+        run: cargo build --release --workspace
+
+      - name: Package portable ZIP
+        shell: pwsh
+        run: |
+          $version = '${{ steps.meta.outputs.version }}'
+          $zipName = "zipcat-$version-x86_64-pc-windows-msvc.zip"
+          $stage = New-Item -ItemType Directory -Path dist/zipcat-portable -Force
+          Copy-Item target/release/zipcat.exe, target/release/zc.exe $stage
+          New-Item -ItemType Directory -Path "$stage/assets" -Force | Out-Null
+          Copy-Item assets/logo.svg "$stage/assets"
+          Copy-Item README.md, LICENSE, CHANGELOG.md $stage
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/$zipName" -Force
+          $hash = (Get-FileHash -Algorithm SHA256 "dist/$zipName").Hash.ToLowerInvariant()
+          Set-Content -Path "dist/$zipName.sha256" -Value "$hash  $zipName" -NoNewline
+
+      - name: Build MSI installer
+        shell: pwsh
+        run: |
+          dotnet tool restore
+          $version = '${{ steps.meta.outputs.version }}'
+          $msiVersion = '${{ steps.meta.outputs.msi_version }}'
+          $msi = "ZipCat-$version-x64.msi"
+          $binDir = Join-Path (Get-Location) 'target/release'
+          dotnet wix build installer/ZipCat.wxs -arch x64 -d Version=$msiVersion -d "BinDir=$binDir" -o "dist/$msi"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $hash = (Get-FileHash -Algorithm SHA256 "dist/$msi").Hash.ToLowerInvariant()
+          Set-Content -Path "dist/$msi.sha256" -Value "$hash  $msi" -NoNewline
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-artifacts
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+            dist/*.msi
+            dist/*.msi.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: [build]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-artifacts
+          path: dist
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          FLAGS=""
+          if [[ "$TAG" == *beta* || "$TAG" == *alpha* || "$TAG" == *rc* || "$TAG" == v0.* ]]; then
+            FLAGS="--prerelease"
+          fi
+          gh release create "$TAG" dist/* \
+            --title "ZipCat $TAG (BETA)" \
+            --generate-notes \
+            $FLAGS

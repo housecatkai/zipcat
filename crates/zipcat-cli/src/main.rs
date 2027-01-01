@@ -1,0 +1,168 @@
+use std::path::PathBuf;
+
+use anyhow::Result;
+use clap::{Parser, Subcommand, ValueEnum};
+use zipcat_core::archive::{
+    CreateOptions, create_archive, extract_archive, list_archive, num_threads, test_archive,
+};
+use zipcat_core::crypto::{EncryptOptions, Passphrase, hash_file};
+use zipcat_core::{ArchiveFormat, CompressionLevel, RELEASE_CHANNEL};
+
+#[derive(Parser)]
+#[command(
+    name = "zc",
+    version = concat!(env!("CARGO_PKG_VERSION"), "-", "beta"),
+    about = "ZipCat (BETA) — Fast, multi-threaded Rust archive manager"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// List files inside an archive
+    #[command(alias = "l")]
+    List {
+        archive: PathBuf,
+        #[arg(short, long)]
+        password: Option<String>,
+    },
+    /// Extract an archive to a destination directory
+    #[command(alias = "x")]
+    Extract {
+        archive: PathBuf,
+        #[arg(short, long, default_value = ".")]
+        output: PathBuf,
+        #[arg(short, long)]
+        password: Option<String>,
+    },
+    /// Create a new archive from one or more files/folders
+    #[command(alias = "a")]
+    Add {
+        archive: PathBuf,
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        #[arg(short, long)]
+        password: Option<String>,
+        /// Encrypt filenames/headers (supported on .7z)
+        #[arg(long)]
+        encrypt_names: bool,
+        #[arg(short, long, value_enum, default_value_t = LevelArg::Normal)]
+        level: LevelArg,
+        #[arg(short, long)]
+        threads: Option<usize>,
+    },
+    /// Test archive integrity without writing to disk
+    #[command(alias = "t")]
+    Test {
+        archive: PathBuf,
+        #[arg(short, long)]
+        password: Option<String>,
+    },
+    /// Compute CRC32, SHA-256, and BLAKE3 checksums for a file
+    Hash { file: PathBuf },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum LevelArg {
+    Store,
+    Fast,
+    Normal,
+    High,
+    Ultra,
+}
+
+impl From<LevelArg> for CompressionLevel {
+    fn from(value: LevelArg) -> Self {
+        match value {
+            LevelArg::Store => Self::Store,
+            LevelArg::Fast => Self::Fast,
+            LevelArg::Normal => Self::Normal,
+            LevelArg::High => Self::High,
+            LevelArg::Ultra => Self::Ultra,
+        }
+    }
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.command {
+        Command::List { archive, password } => {
+            let pw = password.map(Passphrase::new);
+            let summary = list_archive(&archive, pw.as_ref())?;
+            println!(
+                "ZipCat v{} ({}) — {} ({} entries, {:.1}% ratio)",
+                env!("CARGO_PKG_VERSION"),
+                RELEASE_CHANNEL,
+                summary.format.display_name(),
+                summary.entries.len(),
+                summary.ratio_percent()
+            );
+            for e in summary.entries {
+                let kind = if e.is_dir { "DIR " } else { "FILE" };
+                let lock = if e.encrypted { "ENC" } else { "   " };
+                println!("{kind} {lock} {:>10}  {}", e.size, e.path);
+            }
+        }
+        Command::Extract {
+            archive,
+            output,
+            password,
+        } => {
+            let pw = password.map(Passphrase::new);
+            let count = extract_archive(&archive, &output, pw.as_ref())?;
+            println!("Extracted {count} file(s) to {}", output.display());
+        }
+        Command::Add {
+            archive,
+            inputs,
+            password,
+            encrypt_names,
+            level,
+            threads,
+        } => {
+            let format = ArchiveFormat::from_path(&archive).ok_or_else(|| {
+                anyhow::anyhow!("unsupported archive extension: {}", archive.display())
+            })?;
+            if encrypt_names && !format.supports_filename_encryption() {
+                eprintln!(
+                    "Warning: {} does not support filename encryption; use .7z to encrypt filenames.",
+                    format.display_name()
+                );
+            }
+            let opts = CreateOptions {
+                format,
+                level: level.into(),
+                threads: threads.unwrap_or_else(num_threads),
+                encryption: EncryptOptions {
+                    passphrase: password.map(Passphrase::new),
+                    encrypt_filenames: encrypt_names,
+                },
+            };
+            let count = create_archive(&archive, &inputs, &opts)?;
+            println!(
+                "Created {} ({count} file(s), {} threads)",
+                archive.display(),
+                opts.threads
+            );
+        }
+        Command::Test { archive, password } => {
+            let pw = password.map(Passphrase::new);
+            let count = test_archive(&archive, pw.as_ref())?;
+            println!(
+                "OK — verified {count} entry/entries in {}",
+                archive.display()
+            );
+        }
+        Command::Hash { file } => {
+            let h = hash_file(&file)?;
+            println!("File:   {}", file.display());
+            println!("Bytes:  {}", h.bytes);
+            println!("CRC32:  {:08x}", h.crc32);
+            println!("SHA256: {}", h.sha256);
+            println!("BLAKE3: {}", h.blake3);
+        }
+    }
+    Ok(())
+}

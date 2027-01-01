@@ -1,0 +1,7 @@
+/target
+/dist
+/.wix
+**/*.rs.bk
+*.msi
+*.zip
+*.7z

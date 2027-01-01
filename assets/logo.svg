@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="zc-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#292e45"/>
+      <stop offset="1" stop-color="#141726"/>
+    </linearGradient>
+    <linearGradient id="zc-zip" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#4fc778"/>
+      <stop offset="1" stop-color="#f97316"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="url(#zc-bg)"/>
+  <path d="M 55 202 A 95 95 0 0 0 201 202" fill="none" stroke="url(#zc-zip)" stroke-width="14" stroke-linecap="round" stroke-dasharray="12 10"/>
+  <polygon points="59,133 61,54 113,92" fill="#f2f5fa" stroke="#f2f5fa" stroke-width="9" stroke-linejoin="round"/>
+  <polygon points="197,133 195,54 143,92" fill="#f2f5fa" stroke="#f2f5fa" stroke-width="9" stroke-linejoin="round"/>
+  <ellipse cx="128" cy="143" rx="74" ry="61" fill="#f2f5fa"/>
+  <polygon points="69,120 72,72 102,97" fill="#f97316" stroke="#f97316" stroke-width="4" stroke-linejoin="round"/>
+  <polygon points="187,120 184,72 154,97" fill="#f97316" stroke="#f97316" stroke-width="4" stroke-linejoin="round"/>
+  <circle cx="100" cy="138" r="15.5" fill="#4fc778"/>
+  <circle cx="156" cy="138" r="15.5" fill="#4fc778"/>
+  <ellipse cx="100" cy="138" rx="5" ry="11" fill="#141726"/>
+  <ellipse cx="156" cy="138" rx="5" ry="11" fill="#141726"/>
+  <polygon points="117,159 139,159 128,174" fill="#f97316" stroke="#f97316" stroke-width="4" stroke-linejoin="round"/>
+  <rect x="122" y="176" width="12" height="16" rx="4" fill="#f97316"/>
+  <circle cx="128" cy="186" r="2.6" fill="#141726"/>
+</svg>

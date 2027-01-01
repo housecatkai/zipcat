@@ -1,0 +1,27 @@
+[package]
+name = "zipcat-gui"
+description = "Native Windows desktop UI for ZipCat"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "zipcat"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { workspace = true, features = [
+    "accesskit",
+    "default_fonts",
+    "glow",
+    "persistence",
+] }
+egui_extras.workspace = true
+serde.workspace = true
+zipcat-core.workspace = true
+
+[lints]
+workspace = true

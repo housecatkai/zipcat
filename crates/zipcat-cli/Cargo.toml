@@ -1,0 +1,21 @@
+[package]
+name = "zipcat-cli"
+description = "Command-line interface (zc) for ZipCat"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "zc"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+zipcat-core.workspace = true
+
+[lints]
+workspace = true
