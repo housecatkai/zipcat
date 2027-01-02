@@ -583,7 +583,7 @@ pub fn render_action_ribbon(ui: &mut Ui, ctx: &egui::Context, app: &mut ZipCatAp
                     p,
                 )
                 .on_hover_text(
-                    "VeraCrypt Encrypted Containers & Drives — Create, Mount, Re-Key (Ctrl+M · Dismount All Ctrl+Shift+D)",
+                    "ZipCat Encryption System — Create, Mount & Manage Encrypted Containers (Ctrl+M · Dismount All Ctrl+Shift+D)",
                 )
                 .clicked()
                 {
@@ -781,7 +781,7 @@ pub fn render_sidebar(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
                 collapsed,
                 icon::LOCK,
                 PURPLE,
-                "VeraCrypt Vaults…",
+                "Encryption System…",
                 p,
             )
             .clicked()
@@ -1011,7 +1011,7 @@ pub fn render_statusbar(ui: &mut Ui, app: &ZipCatApp, p: &Palette) {
                 .unwrap_or_else(|| "In-App Vault".into());
             (
                 format!(
-                    "VeraCrypt ({mode}) · {} · {} · {} · {} items ({}) · {} free",
+                    "Encrypted Volume ({mode}) · {} · {} · {} · {} items ({}) · {} free",
                     summary.cipher.short_badge(),
                     summary.kdf.short_badge(),
                     summary.filesystem.short_badge(),

@@ -1094,7 +1094,7 @@ pub fn create_veracrypt_container(
     if let Some(p) = progress {
         let wipe_bytes = if must_full_wipe { aligned_total } else { 4 * VC_HEADER_SIZE as u64 };
         p.set_totals(1, wipe_bytes);
-        p.set_phase("Deriving VeraCrypt header keys…");
+        p.set_phase("Deriving volume header keys…");
         p.set_current_item(
             opts.target_path
                 .file_name()
@@ -1308,7 +1308,7 @@ pub fn unlock_volume_headers_from_file(
 ) -> VcResult<DecryptedVolumeHeader> {
     if total_file_len < VC_DEFAULT_DATA_OFFSET + 4096 {
         return Err(VcError::CorruptHeader(
-            "File/partition is smaller than minimum VeraCrypt header geometry".into(),
+            "File/partition is smaller than minimum encrypted volume header geometry".into(),
         ));
     }
 

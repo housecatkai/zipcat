@@ -31,7 +31,7 @@ pub enum VcError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
-    #[error("Authentication failed — incorrect password, keyfiles, PIM, or not a VeraCrypt volume")]
+    #[error("Authentication failed — incorrect password, keyfiles, PIM, or not an encrypted volume")]
     AuthFailed,
 
     #[error("Header integrity check failed: {0}")]
@@ -263,7 +263,7 @@ impl VcKdf {
 
     pub fn display_name(self) -> &'static str {
         match self {
-            Self::Argon2id => "Argon2id (Memory-Hard · VeraCrypt 1.26+ Recommended)",
+            Self::Argon2id => "Argon2id (Memory-Hard · Recommended)",
             Self::Sha512 => "HMAC-SHA-512 (PBKDF2 · 500,000 iters)",
             Self::Sha256 => "HMAC-SHA-256 (PBKDF2 · 500,000 iters)",
             Self::Blake2s => "HMAC-BLAKE2s-256 (PBKDF2 · 500,000 iters)",

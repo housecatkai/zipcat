@@ -213,6 +213,7 @@ impl AppTheme {
             style.spacing.window_margin = Margin::same(14);
             style.spacing.menu_margin = Margin::same(6);
             style.spacing.interact_size.y = 28.0;
+            style.interaction.selectable_labels = false;
 
             let v = &mut style.visuals;
             v.panel_fill = p.panel_bg;
@@ -322,6 +323,98 @@ pub fn icon_text(ui: &Ui, glyph: char, fallback: &'static str, size: f32, color:
     } else {
         RichText::new(fallback).size(size).color(color)
     }
+}
+
+/// Compute a clean, DPI- and viewport-responsive modal inner width that never overflows
+/// smaller or high-DPI screens.
+pub fn modal_width(ctx: &egui::Context, preferred: f32) -> f32 {
+    let avail = (ctx.content_rect().width() - 56.0).max(320.0);
+    preferred.min(avail)
+}
+
+/// Compute a DPI- and viewport-responsive maximum scroll height for modal bodies.
+pub fn modal_max_body_height(ctx: &egui::Context, chrome_reserve: f32) -> f32 {
+    (ctx.content_rect().height() - chrome_reserve).clamp(180.0, 540.0)
+}
+
+/// Uniform Obsidian Studio modal card frame shared across all ZipCat pop-ups.
+pub fn modal_frame(p: &Palette) -> egui::Frame {
+    egui::Frame::new()
+        .fill(p.window_bg)
+        .stroke(Stroke::new(1.0_f32, p.border_ctrl))
+        .corner_radius(SURFACE_RADIUS)
+        .inner_margin(Margin::same(16))
+        .shadow(egui::Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 0,
+            color: Color32::from_black_alpha(130),
+        })
+}
+
+/// Uniform full-width modal header that always pins the Close (`✕`) button flush to the
+/// top-right corner of the modal window regardless of inner content width.
+pub fn modal_header(
+    ui: &mut Ui,
+    leading_icon: Option<(char, Color32)>,
+    title: &str,
+    p: &Palette,
+) -> bool {
+    let mut close = false;
+    let header_w = ui.available_width();
+    ui.allocate_ui_with_layout(
+        Vec2::new(header_w, 26.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.set_width(header_w);
+            ui.spacing_mut().item_spacing.x = 7.0;
+            if let Some((glyph, col)) = leading_icon {
+                ui.label(icon_text(ui, glyph, "", 14.5, col));
+            }
+            ui.add(
+                egui::Label::new(
+                    RichText::new(title)
+                        .size(15.0)
+                        .strong()
+                        .color(p.text_primary),
+                )
+                .truncate(),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (btn_rect, resp) =
+                    ui.allocate_exact_size(Vec2::new(26.0, 26.0), Sense::click());
+                if resp.hovered() {
+                    ui.painter()
+                        .rect_filled(btn_rect, CONTROL_RADIUS, p.ctrl_hover);
+                }
+                let fg = if resp.hovered() {
+                    p.text_primary
+                } else {
+                    p.text_weak
+                };
+                let c = btn_rect.center();
+                let s = Stroke::new(1.3_f32, fg);
+                ui.painter().line_segment(
+                    [Pos2::new(c.x - 4.0, c.y - 4.0), Pos2::new(c.x + 4.0, c.y + 4.0)],
+                    s,
+                );
+                ui.painter().line_segment(
+                    [Pos2::new(c.x + 4.0, c.y - 4.0), Pos2::new(c.x - 4.0, c.y + 4.0)],
+                    s,
+                );
+                if resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Close (Esc)")
+                    .clicked()
+                {
+                    close = true;
+                }
+            });
+        },
+    );
+    let (div, _) = ui.allocate_exact_size(Vec2::new(header_w, 1.0), Sense::hover());
+    ui.painter().rect_filled(div, 0.0, p.border_surf);
+    close
 }
 
 /// Primary warm-orange button (`--accent-btn` `#99471f` -> `#af5323`).

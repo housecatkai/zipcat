@@ -1,12 +1,14 @@
-//! Obsidian Studio VeraCrypt Volume Manager, Container Creation Wizard (with live 15-cipher
-//! multi-core CPU benchmark & mouse-movement entropy pool), Hidden Volume Protection, and
-//! Volume Header Re-Keying / `.vhb` Backup & Restore modals.
+//! Obsidian Studio **ZipCat Encryption System** modals:
+//! - Mount Encrypted Container / Drive (dual-mode: Windows Drive Letter via WinFsp OR Zero-Trace In-App)
+//! - Create Encrypted Container Wizard (all 15 XTS cipher suites, live multi-core CPU benchmark,
+//!   all 6 KDFs, keyfiles + mouse-movement entropy pool, and optional Hidden Volume)
+//! - Instant Header Re-Keying & `.vhb` Backup / Restore
+//! - New Encrypted Folder modal.
 
 use std::path::PathBuf;
 
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, Id, Layout, Margin, Rect, RichText, Sense, Stroke, Ui,
-    Vec2,
+    self, Align, CornerRadius, Id, Layout, Margin, Rect, RichText, Sense, Stroke, Ui, Vec2,
 };
 use zeroize::Zeroize;
 use zipcat_core::fs_nav::{default_start_dir, format_bytes};
@@ -219,20 +221,6 @@ impl Drop for VcModalState {
     }
 }
 
-fn vc_modal_frame(p: &Palette) -> egui::Frame {
-    egui::Frame::new()
-        .fill(p.window_bg)
-        .stroke(Stroke::new(1.0_f32, p.border_ctrl))
-        .corner_radius(theme::SURFACE_RADIUS)
-        .inner_margin(Margin::same(16))
-        .shadow(egui::Shadow {
-            offset: [0, 8],
-            blur: 24,
-            spread: 0,
-            color: Color32::from_black_alpha(135),
-        })
-}
-
 fn parse_optional_pim(raw: &str) -> Result<Option<u32>, String> {
     let t = raw.trim();
     if t.is_empty() || t == "0" {
@@ -247,7 +235,7 @@ fn parse_optional_pim(raw: &str) -> Result<Option<u32>, String> {
     Ok(Some(val))
 }
 
-/// Render top-priority VeraCrypt New-Folder modal if active. Returns `true` if a modal was shown.
+/// Render top-priority New Encrypted Folder modal if active. Returns `true` if a modal was shown.
 pub fn render_top_priority_vc_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) -> bool {
     let Some(mut mkdir_state) = app.vc_mkdir_modal.take() else {
         return false;
@@ -255,38 +243,25 @@ pub fn render_top_priority_vc_modal(ctx: &egui::Context, app: &mut ZipCatApp, p:
 
     let mut close = false;
     let mut create = false;
+    let modal_w = theme::modal_width(ctx, 400.0);
 
     let modal = egui::Modal::new(Id::unique("vc_mkdir_modal"))
-        .frame(vc_modal_frame(p))
+        .frame(theme::modal_frame(p))
         .show(ctx, |ui| {
-            ui.set_width(390.0);
+            ui.set_width(modal_w);
             ui.spacing_mut().item_spacing.y = 10.0;
 
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("New Encrypted Folder")
-                        .size(15.0)
-                        .strong()
-                        .color(p.text_primary),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let btn = egui::Button::new(theme::icon_text(
-                        ui,
-                        icon::CLOSE,
-                        "✕",
-                        11.5,
-                        p.text_weak,
-                    ))
-                    .fill(Color32::TRANSPARENT)
-                    .stroke(Stroke::NONE);
-                    if ui.add(btn).clicked() {
-                        close = true;
-                    }
-                });
-            });
+            if theme::modal_header(
+                ui,
+                Some((icon::NEW_FOLDER, PURPLE)),
+                "New Encrypted Folder",
+                p,
+            ) {
+                close = true;
+            }
 
             let resp = ui.add_sized(
-                [ui.available_width(), 28.0],
+                [modal_w, 28.0],
                 egui::TextEdit::singleline(&mut mkdir_state.folder_name)
                     .id(Id::unique("vc_mkdir_name_input"))
                     .hint_text("Folder name…"),
@@ -295,17 +270,16 @@ pub fn render_top_priority_vc_modal(ctx: &egui::Context, app: &mut ZipCatApp, p:
                 create = true;
             }
 
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::primary_button(ui, true, Some(icon::NEW_FOLDER), "Create Folder")
-                        .clicked()
-                    {
-                        create = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        close = true;
-                    }
-                });
+            ui.separator();
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme::primary_button(ui, true, Some(icon::NEW_FOLDER), "Create Folder")
+                    .clicked()
+                {
+                    create = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
             });
         });
 
@@ -343,7 +317,7 @@ pub fn render_top_priority_vc_modal(ctx: &egui::Context, app: &mut ZipCatApp, p:
     true
 }
 
-/// Main VeraCrypt Encrypted Volumes & Containers Studio Modal.
+/// Main **ZipCat Encryption System** Modal (Mount, Create Container, Re-Key & Header Backup).
 pub fn render_vc_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
     // Sample pointer movement entropy passively while the modal is open
     if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
@@ -367,49 +341,32 @@ pub fn render_vc_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Pal
     let mut toast_after: Option<String> = None;
 
     let active_mounts = app.vc.list_mounts();
+    let modal_w = theme::modal_width(ctx, 610.0);
+    let label_w = (modal_w * 0.22).clamp(100.0, 126.0);
+    let field_w = (modal_w - label_w - 14.0).max(180.0);
+    let scroll_max_h = theme::modal_max_body_height(
+        ctx,
+        if active_mounts.is_empty() {
+            195.0
+        } else {
+            255.0
+        },
+    );
 
-    let modal = egui::Modal::new(Id::unique("veracrypt_studio_modal"))
-        .frame(vc_modal_frame(p))
+    let modal = egui::Modal::new(Id::unique("zipcat_encryption_system_modal"))
+        .frame(theme::modal_frame(p))
         .show(ctx, |ui| {
-            ui.set_width(575.0);
+            ui.set_width(modal_w);
             ui.spacing_mut().item_spacing.y = 10.0;
 
-            // Header
-            ui.horizontal(|ui| {
-                ui.label(theme::icon_text(ui, icon::LOCK, "🔒", 15.0, PURPLE));
-                ui.label(
-                    RichText::new("VeraCrypt Encrypted Containers & Drives")
-                        .size(15.5)
-                        .strong()
-                        .color(p.text_primary),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let btn = egui::Button::new(theme::icon_text(
-                        ui,
-                        icon::CLOSE,
-                        "✕",
-                        11.5,
-                        p.text_weak,
-                    ))
-                    .fill(Color32::TRANSPARENT)
-                    .stroke(Stroke::NONE);
-                    if ui.add(btn).clicked() {
-                        close_modal = true;
-                    }
-                    if !active_mounts.is_empty()
-                        && ui
-                            .small_button(
-                                RichText::new("Dismount All (Ctrl+Shift+D)")
-                                    .size(11.2)
-                                    .strong()
-                                    .color(theme::BAD),
-                            )
-                            .clicked()
-                    {
-                        dismount_all = true;
-                    }
-                });
-            });
+            if theme::modal_header(
+                ui,
+                Some((icon::LOCK, PURPLE)),
+                "ZipCat Encryption System",
+                p,
+            ) {
+                close_modal = true;
+            }
 
             // Active Mounted Volumes Strip (if any volumes are currently mounted)
             if !active_mounts.is_empty() {
@@ -421,15 +378,30 @@ pub fn render_vc_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Pal
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 5.0;
-                        ui.label(
-                            RichText::new(format!(
-                                "ACTIVE MOUNTED VOLUMES ({})",
-                                active_mounts.len()
-                            ))
-                            .size(10.5)
-                            .strong()
-                            .color(PURPLE),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "ACTIVE MOUNTED VOLUMES ({})",
+                                    active_mounts.len()
+                                ))
+                                .size(10.5)
+                                .strong()
+                                .color(PURPLE),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .small_button(
+                                        RichText::new("Dismount All (Ctrl+Shift+D)")
+                                            .size(11.0)
+                                            .strong()
+                                            .color(theme::BAD),
+                                    )
+                                    .clicked()
+                                {
+                                    dismount_all = true;
+                                }
+                            });
+                        });
                         for m in &active_mounts {
                             ui.horizontal(|ui| {
                                 theme::status_dot(ui, GREEN);
@@ -437,17 +409,20 @@ pub fn render_vc_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Pal
                                     .drive_letter
                                     .map(|d| format!("[{d}:\\] "))
                                     .unwrap_or_else(|| "[In-App] ".into());
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{drive_tag}{} · {} · {} · {}",
-                                        m.container_name,
-                                        m.cipher.short_badge(),
-                                        m.kdf.short_badge(),
-                                        m.filesystem.short_badge()
-                                    ))
-                                    .size(11.8)
-                                    .strong()
-                                    .color(p.text_primary),
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!(
+                                            "{drive_tag}{} · {} · {} · {}",
+                                            m.container_name,
+                                            m.cipher.short_badge(),
+                                            m.kdf.short_badge(),
+                                            m.filesystem.short_badge()
+                                        ))
+                                        .size(11.6)
+                                        .strong()
+                                        .color(p.text_primary),
+                                    )
+                                    .truncate(),
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if ui
@@ -468,7 +443,7 @@ pub fn render_vc_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Pal
                                     }
                                     if ui
                                         .small_button(
-                                            RichText::new("Browse Tab")
+                                            RichText::new("Browse")
                                                 .size(11.0)
                                                 .strong()
                                                 .color(p.accent_text),
@@ -483,13 +458,14 @@ pub fn render_vc_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Pal
                     });
             }
 
-            // 3-Tab Pill Switcher: Mount Volume | Create Container | Header Tools
+            // Responsive 3-Tab Pill Switcher spanning exact `modal_w`
+            let tab_w = ((modal_w - 12.0) / 3.0).floor().max(96.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 for (tab_val, lbl) in [
-                    (VcModalTab::Mount, "Mount Container / Drive"),
-                    (VcModalTab::Create, "Create New Container (.hc)"),
-                    (VcModalTab::HeaderTools, "Re-Key & Header Backup"),
+                    (VcModalTab::Mount, "Mount Volume"),
+                    (VcModalTab::Create, "Create Container"),
+                    (VcModalTab::HeaderTools, "Re-Key & Backup"),
                 ] {
                     let active = app.vc_modal.tab == tab_val;
                     let fill = if active { p.ctrl_active } else { p.faint_bg };
@@ -502,7 +478,7 @@ pub fn render_vc_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Pal
                     let btn = egui::Button::new(RichText::new(lbl).size(12.0).strong().color(fg))
                         .fill(fill)
                         .stroke(stroke)
-                        .min_size(Vec2::new(172.0, 28.0));
+                        .min_size(Vec2::new(tab_w, 28.0));
                     if ui.add(btn).clicked() {
                         app.vc_modal.tab = tab_val;
                         app.vc_modal.error = None;
@@ -536,14 +512,17 @@ pub fn render_vc_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Pal
 
             egui::ScrollArea::vertical()
                 .id_salt("vc_modal_body_scroll")
-                .max_height(460.0)
+                .max_height(scroll_max_h)
                 .show(ui, |ui| {
+                    ui.set_width(modal_w);
                     ui.spacing_mut().item_spacing.y = 9.0;
                     match app.vc_modal.tab {
                         VcModalTab::Mount => {
                             render_mount_tab(
                                 ui,
                                 &mut app.vc_modal,
+                                label_w,
+                                field_w,
                                 p,
                                 &mut trigger_mount,
                                 &mut close_modal,
@@ -554,6 +533,8 @@ pub fn render_vc_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Pal
                             render_create_tab(
                                 ui,
                                 &mut app.vc_modal,
+                                label_w,
+                                field_w,
                                 p,
                                 &mut trigger_create,
                                 &mut close_modal,
@@ -564,6 +545,8 @@ pub fn render_vc_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Pal
                             render_header_tools_tab(
                                 ui,
                                 &mut app.vc_modal,
+                                label_w,
+                                field_w,
                                 p,
                                 &mut close_modal,
                                 &mut toast_after,
@@ -612,9 +595,12 @@ pub fn render_vc_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Pal
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_mount_tab(
     ui: &mut Ui,
     st: &mut VcModalState,
+    label_w: f32,
+    field_w: f32,
     p: &Palette,
     trigger_mount: &mut Option<VcMountOptions>,
     close_modal: &mut bool,
@@ -625,12 +611,12 @@ fn render_mount_tab(
     egui::Grid::new("vc_mount_grid")
         .num_columns(2)
         .spacing([12.0, 8.0])
-        .min_col_width(120.0)
+        .min_col_width(label_w)
         .show(ui, |ui| {
-            ui.label(RichText::new("Source Type").color(p.text_secondary));
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut st.use_partition, false, "Container File (.hc / .tc / any)");
-                ui.radio_value(&mut st.use_partition, true, "Partition / Removable Drive");
+            ui.label(RichText::new("Source").color(p.text_secondary));
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut st.use_partition, false, "Container File (.hc / .tc)");
+                ui.radio_value(&mut st.use_partition, true, "Partition / Drive");
                 if st.use_partition && ui.small_button("↻ Refresh").clicked() {
                     st.partitions = enumerate_candidate_partitions();
                 }
@@ -645,7 +631,7 @@ fn render_mount_tab(
                     .map(|c| c.display_label.as_str())
                     .unwrap_or("No non-system partitions detected");
                 egui::ComboBox::from_id_salt("vc_partition_combo")
-                    .width(410.0)
+                    .width(field_w)
                     .selected_text(sel_lbl)
                     .show_ui(ui, |ui| {
                         for (idx, cand) in st.partitions.iter().enumerate() {
@@ -660,16 +646,19 @@ fn render_mount_tab(
             } else {
                 ui.label(RichText::new("Container File").color(p.text_secondary));
                 ui.horizontal(|ui| {
+                    let path_w = (field_w - 78.0).max(120.0);
                     ui.add_sized(
-                        [330.0, 28.0],
+                        [path_w, 28.0],
                         egui::TextEdit::singleline(&mut st.target_path_input)
                             .id(Id::unique("vc_mount_path_input"))
-                            .hint_text("Path to .hc, .tc, or disguised VeraCrypt file…"),
+                            .hint_text("Path to .hc, .tc, or encrypted container file…"),
                     );
-                    if ui.button("Browse…").clicked()
+                    if ui
+                        .add_sized([72.0, 28.0], egui::Button::new("Browse…"))
+                        .clicked()
                         && let Some(file) = rfd::FileDialog::new()
-                            .set_title("Select VeraCrypt Container")
-                            .add_filter("VeraCrypt / All Files", &["hc", "tc", "*"])
+                            .set_title("Select Encrypted Container")
+                            .add_filter("Encrypted Containers / All Files", &["hc", "tc", "*"])
                             .pick_file()
                     {
                         st.target_path_input = file.display().to_string();
@@ -681,12 +670,13 @@ fn render_mount_tab(
 
             ui.label(RichText::new("Password").color(p.text_secondary));
             ui.horizontal(|ui| {
+                let pw_w = (field_w - 60.0).max(120.0);
                 let pw_resp = ui.add_sized(
-                    [330.0, 28.0],
+                    [pw_w, 28.0],
                     egui::TextEdit::singleline(&mut st.password)
                         .id(Id::unique("vc_mount_pw_input"))
                         .password(!st.show_password)
-                        .hint_text("Volume password (or empty if using keyfiles only)…"),
+                        .hint_text("Volume password (or empty if keyfiles only)…"),
                 );
                 if st.focus_password_on_open {
                     st.focus_password_on_open = false;
@@ -695,7 +685,10 @@ fn render_mount_tab(
                 if pw_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     submit = true;
                 }
-                ui.checkbox(&mut st.show_password, "Show");
+                let eye = if st.show_password { "Hide" } else { "Show" };
+                if ui.add_sized([54.0, 28.0], egui::Button::new(eye)).clicked() {
+                    st.show_password = !st.show_password;
+                }
             });
             ui.end_row();
 
@@ -705,15 +698,15 @@ fn render_mount_tab(
 
             ui.label(RichText::new("Header KDF").color(p.text_secondary));
             let kdf_txt = if st.kdf_choice == 0 {
-                "Auto-Detect (All 6 KDFs: SHA-512 / SHA-256 / BLAKE2s / Whirlpool / Streebog / Argon2id)"
+                "Auto-Detect (All 6 KDFs)"
             } else {
                 VcKdf::ALL[st.kdf_choice - 1].display_name()
             };
             egui::ComboBox::from_id_salt("vc_mount_kdf_combo")
-                .width(410.0)
+                .width(field_w)
                 .selected_text(kdf_txt)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut st.kdf_choice, 0, "Auto-Detect (All 6 VeraCrypt KDFs)");
+                    ui.selectable_value(&mut st.kdf_choice, 0, "Auto-Detect (All 6 KDFs)");
                     for (idx, k) in VcKdf::ALL.iter().enumerate() {
                         ui.selectable_value(&mut st.kdf_choice, idx + 1, k.display_name());
                     }
@@ -722,18 +715,18 @@ fn render_mount_tab(
 
             ui.label(RichText::new("Encryption").color(p.text_secondary));
             let cip_txt = if st.cipher_choice == 0 {
-                "Auto-Detect (All 15 Single & Cascaded XTS Standards)"
+                "Auto-Detect (All 15 XTS Cipher Suites)"
             } else {
                 VcCipherSuite::ALL[st.cipher_choice - 1].display_name()
             };
             egui::ComboBox::from_id_salt("vc_mount_cipher_combo")
-                .width(410.0)
+                .width(field_w)
                 .selected_text(cip_txt)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(
                         &mut st.cipher_choice,
                         0,
-                        "Auto-Detect (All 15 VeraCrypt Cipher Suites)",
+                        "Auto-Detect (All 15 XTS Cipher Suites)",
                     );
                     for (idx, c) in VcCipherSuite::ALL.iter().enumerate() {
                         ui.selectable_value(&mut st.cipher_choice, idx + 1, c.display_name());
@@ -741,34 +734,34 @@ fn render_mount_tab(
                 });
             ui.end_row();
 
-            ui.label(RichText::new("Custom PIM").color(p.text_secondary));
-            ui.horizontal(|ui| {
+            ui.label(RichText::new("Options & PIM").color(p.text_secondary));
+            ui.horizontal_wrapped(|ui| {
                 ui.add_sized(
-                    [110.0, 26.0],
+                    [86.0, 26.0],
                     egui::TextEdit::singleline(&mut st.pim_input)
                         .id(Id::unique("vc_mount_pim_input"))
-                        .hint_text("Default"),
+                        .hint_text("Default PIM"),
                 );
                 ui.checkbox(&mut st.read_only, "Read-Only");
-                ui.checkbox(&mut st.use_backup_header, "Use Backup Header");
-                ui.checkbox(&mut st.truecrypt_legacy, "TrueCrypt Mode");
+                ui.checkbox(&mut st.use_backup_header, "Backup Header");
+                ui.checkbox(&mut st.truecrypt_legacy, "Legacy (.tc)");
             });
             ui.end_row();
 
             ui.label(RichText::new("Mount Mode").color(p.text_secondary));
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let free_letters = available_drive_letters();
                 ui.add_enabled(
                     st.winfsp_available && !free_letters.is_empty(),
                     egui::Checkbox::new(
                         &mut st.mount_to_drive_letter,
-                        "Mount as Windows Drive Letter:",
+                        "Windows Drive Letter:",
                     ),
                 )
                 .on_hover_text(if st.winfsp_available {
-                    "Mounts as a real Windows drive letter via WinFsp AND opens inside ZipCat"
+                    "Mounts as a real Windows drive letter AND opens inside ZipCat"
                 } else {
-                    "WinFsp not detected — mounts directly inside ZipCat with zero drivers required"
+                    "Mounts directly inside ZipCat with zero drivers required"
                 });
 
                 if st.winfsp_available && st.mount_to_drive_letter {
@@ -786,7 +779,7 @@ fn render_mount_tab(
                         });
                 } else {
                     ui.label(
-                        RichText::new("Zero-Trace In-App Vault Mode")
+                        RichText::new("Zero-Trace In-App Mode")
                             .size(11.5)
                             .color(GREEN),
                     );
@@ -810,17 +803,19 @@ fn render_mount_tab(
                     .color(p.text_primary),
             );
             if st.protect_hidden {
+                let inner_w = ui.available_width();
+                let h_pw_w = (inner_w - 195.0).max(120.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Hidden Password:").size(11.5).color(p.text_weak));
                     ui.add_sized(
-                        [240.0, 26.0],
+                        [h_pw_w, 26.0],
                         egui::TextEdit::singleline(&mut st.hidden_protect_password)
                             .id(Id::unique("vc_mount_hid_prot_pw"))
                             .password(!st.show_password),
                     );
                     ui.label(RichText::new("PIM:").size(11.5).color(p.text_weak));
                     ui.add_sized(
-                        [72.0, 26.0],
+                        [68.0, 26.0],
                         egui::TextEdit::singleline(&mut st.hidden_protect_pim)
                             .id(Id::unique("vc_mount_hid_prot_pim"))
                             .hint_text("Default"),
@@ -829,7 +824,7 @@ fn render_mount_tab(
             }
         });
 
-    ui.add_space(4.0);
+    ui.separator();
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("Zero container paths or passwords are ever logged to disk.")
@@ -856,7 +851,7 @@ fn render_mount_tab(
         } else {
             let raw = st.target_path_input.trim();
             if raw.is_empty() {
-                st.error = Some("Select a VeraCrypt container file (.hc / .tc).".into());
+                st.error = Some("Select an encrypted container file (.hc / .tc).".into());
                 return;
             }
             PathBuf::from(raw)
@@ -914,9 +909,12 @@ fn render_mount_tab(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_create_tab(
     ui: &mut Ui,
     st: &mut VcModalState,
+    label_w: f32,
+    field_w: f32,
     p: &Palette,
     trigger_create: &mut Option<CreateContainerOptions>,
     close_modal: &mut bool,
@@ -927,20 +925,23 @@ fn render_create_tab(
     egui::Grid::new("vc_create_grid")
         .num_columns(2)
         .spacing([12.0, 8.0])
-        .min_col_width(120.0)
+        .min_col_width(label_w)
         .show(ui, |ui| {
             ui.label(RichText::new("Container Path").color(p.text_secondary));
             ui.horizontal(|ui| {
+                let path_w = (field_w - 78.0).max(120.0);
                 ui.add_sized(
-                    [330.0, 28.0],
+                    [path_w, 28.0],
                     egui::TextEdit::singleline(&mut st.create_target_path)
                         .id(Id::unique("vc_create_path_input")),
                 );
-                if ui.button("Save As…").clicked()
+                if ui
+                    .add_sized([72.0, 28.0], egui::Button::new("Save As…"))
+                    .clicked()
                     && let Some(file) = rfd::FileDialog::new()
-                        .set_title("Create VeraCrypt Container")
+                        .set_title("Create Encrypted Container")
                         .set_file_name("vault.hc")
-                        .add_filter("VeraCrypt Container (.hc)", &["hc"])
+                        .add_filter("Encrypted Container (.hc)", &["hc"])
                         .save_file()
                 {
                     st.create_target_path = file.display().to_string();
@@ -948,8 +949,8 @@ fn render_create_tab(
             });
             ui.end_row();
 
-            ui.label(RichText::new("Volume Size").color(p.text_secondary));
-            ui.horizontal(|ui| {
+            ui.label(RichText::new("Size & Format").color(p.text_secondary));
+            ui.horizontal_wrapped(|ui| {
                 let max_val = if st.create_size_in_gib { 2048 } else { 65536 };
                 ui.add(
                     egui::DragValue::new(&mut st.create_size_value)
@@ -958,10 +959,10 @@ fn render_create_tab(
                 );
                 ui.selectable_value(&mut st.create_size_in_gib, false, "MiB");
                 ui.selectable_value(&mut st.create_size_in_gib, true, "GiB");
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 ui.label(RichText::new("Filesystem:").color(p.text_secondary));
                 egui::ComboBox::from_id_salt("vc_create_fs_combo")
-                    .width(175.0)
+                    .width((field_w - 220.0).clamp(110.0, 175.0))
                     .selected_text(st.create_filesystem.short_badge())
                     .show_ui(ui, |ui| {
                         ui.selectable_value(
@@ -980,8 +981,9 @@ fn render_create_tab(
 
             ui.label(RichText::new("Encryption").color(p.text_secondary));
             ui.horizontal(|ui| {
+                let combo_w = (field_w - 116.0).max(150.0);
                 egui::ComboBox::from_id_salt("vc_create_cipher_combo")
-                    .width(310.0)
+                    .width(combo_w)
                     .selected_text(st.create_cipher.display_name())
                     .show_ui(ui, |ui| {
                         for suite in VcCipherSuite::ALL {
@@ -989,8 +991,10 @@ fn render_create_tab(
                         }
                     });
                 if ui
-                    .button("⚡ Benchmark 15 Ciphers")
-                    .on_hover_text("Measure real multi-core XTS throughput across all 15 VeraCrypt cipher suites on your CPU")
+                    .add_sized([110.0, 28.0], egui::Button::new("⚡ Benchmark"))
+                    .on_hover_text(
+                        "Measure real multi-core XTS throughput across all 15 cipher suites on your CPU",
+                    )
                     .clicked()
                 {
                     st.bench_results = benchmark_all_cipher_suites(2 * 1024 * 1024);
@@ -1000,7 +1004,7 @@ fn render_create_tab(
 
             ui.label(RichText::new("Header KDF").color(p.text_secondary));
             egui::ComboBox::from_id_salt("vc_create_kdf_combo")
-                .width(410.0)
+                .width(field_w)
                 .selected_text(st.create_kdf.display_name())
                 .show_ui(ui, |ui| {
                     for k in VcKdf::ALL {
@@ -1011,15 +1015,16 @@ fn render_create_tab(
 
             ui.label(RichText::new("Password").color(p.text_secondary));
             ui.horizontal(|ui| {
+                let half_w = ((field_w - 6.0) * 0.5).max(95.0);
                 ui.add_sized(
-                    [198.0, 28.0],
+                    [half_w, 28.0],
                     egui::TextEdit::singleline(&mut st.create_password)
                         .id(Id::unique("vc_create_pw_input"))
                         .password(!st.show_password)
                         .hint_text("Password…"),
                 );
                 ui.add_sized(
-                    [198.0, 28.0],
+                    [half_w, 28.0],
                     egui::TextEdit::singleline(&mut st.create_confirm)
                         .id(Id::unique("vc_create_pw_confirm"))
                         .password(!st.show_password)
@@ -1033,16 +1038,16 @@ fn render_create_tab(
             ui.end_row();
 
             ui.label(RichText::new("Label & PIM").color(p.text_secondary));
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.add_sized(
-                    [125.0, 26.0],
+                    [116.0, 26.0],
                     egui::TextEdit::singleline(&mut st.create_label)
                         .id(Id::unique("vc_create_label_input"))
                         .hint_text("Volume label"),
                 );
                 ui.label(RichText::new("PIM:").size(11.5).color(p.text_weak));
                 ui.add_sized(
-                    [78.0, 26.0],
+                    [74.0, 26.0],
                     egui::TextEdit::singleline(&mut st.create_pim_input)
                         .id(Id::unique("vc_create_pim_input"))
                         .hint_text("Default"),
@@ -1069,7 +1074,7 @@ fn render_create_tab(
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("CSPRNG + Mouse Entropy Pool")
+                    RichText::new("CSPRNG + Pointer Entropy Pool")
                         .size(11.2)
                         .strong()
                         .color(p.text_secondary),
@@ -1077,7 +1082,7 @@ fn render_create_tab(
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new(format!(
-                            "OSBCryptGenRandom + {:.0}% pointer entropy",
+                            "OS CSPRNG + {:.0}% pointer entropy",
                             entropy_frac * 100.0
                         ))
                         .monospace()
@@ -1104,19 +1109,20 @@ fn render_create_tab(
             ui.set_width(ui.available_width());
             ui.checkbox(
                 &mut st.create_with_hidden,
-                RichText::new("Embed Plausible-Deniability Hidden Volume inside free space")
+                RichText::new("Embed Hidden Volume inside free space")
                     .size(12.0)
                     .strong()
                     .color(p.text_primary),
             );
             if st.create_with_hidden {
                 st.create_quick_format = false;
+                let inner_w = ui.available_width();
                 ui.spacing_mut().item_spacing.y = 6.0;
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Hidden Size (MiB):").size(11.5).color(p.text_weak));
                     ui.add(egui::DragValue::new(&mut st.hidden_size_mib).range(1..=32768));
                     egui::ComboBox::from_id_salt("vc_hid_cipher_combo")
-                        .width(195.0)
+                        .width((inner_w * 0.34).clamp(130.0, 195.0))
                         .selected_text(st.hidden_cipher.short_badge())
                         .show_ui(ui, |ui| {
                             for suite in VcCipherSuite::ALL {
@@ -1128,7 +1134,7 @@ fn render_create_tab(
                             }
                         });
                     egui::ComboBox::from_id_salt("vc_hid_kdf_combo")
-                        .width(120.0)
+                        .width(112.0)
                         .selected_text(st.hidden_kdf.short_badge())
                         .show_ui(ui, |ui| {
                             for k in VcKdf::ALL {
@@ -1136,23 +1142,24 @@ fn render_create_tab(
                             }
                         });
                 });
+                let pw_part_w = ((inner_w - 86.0) * 0.5).max(95.0);
                 ui.horizontal(|ui| {
                     ui.add_sized(
-                        [210.0, 26.0],
+                        [pw_part_w, 26.0],
                         egui::TextEdit::singleline(&mut st.hidden_password)
                             .id(Id::unique("vc_create_hid_pw"))
                             .password(!st.show_password)
                             .hint_text("Hidden volume password…"),
                     );
                     ui.add_sized(
-                        [210.0, 26.0],
+                        [pw_part_w, 26.0],
                         egui::TextEdit::singleline(&mut st.hidden_confirm)
                             .id(Id::unique("vc_create_hid_confirm"))
                             .password(!st.show_password)
                             .hint_text("Confirm hidden password…"),
                     );
                     ui.add_sized(
-                        [80.0, 26.0],
+                        [72.0, 26.0],
                         egui::TextEdit::singleline(&mut st.hidden_pim_input)
                             .id(Id::unique("vc_create_hid_pim"))
                             .hint_text("PIM"),
@@ -1171,20 +1178,20 @@ fn render_create_tab(
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(
-                    RichText::new("MULTI-CORE XTS CIPHER BENCHMARK (CLICK A ROW TO SELECT)")
+                    RichText::new("MULTI-CORE XTS CIPHER BENCHMARK (CLICK TO SELECT)")
                         .size(10.5)
                         .strong()
                         .color(p.accent_text),
                 );
                 egui::ScrollArea::vertical()
                     .id_salt("vc_bench_scroll")
-                    .max_height(135.0)
+                    .max_height(130.0)
                     .show(ui, |ui| {
                         for row in &st.bench_results {
                             let selected = st.create_cipher == row.suite;
                             let txt = format!(
-                                "{:<42}  Enc {:>7.0} MiB/s · Dec {:>7.0} MiB/s",
-                                row.suite.display_name(),
+                                "{:<38}  Enc {:>6.0} · Dec {:>6.0} MiB/s",
+                                row.suite.short_badge(),
                                 row.encrypt_mib_s,
                                 row.decrypt_mib_s
                             );
@@ -1202,6 +1209,7 @@ fn render_create_tab(
             });
     }
 
+    ui.separator();
     ui.horizontal(|ui| {
         let total_bytes = if st.create_size_in_gib {
             st.create_size_value.saturating_mul(1024 * 1024 * 1024)
@@ -1210,7 +1218,7 @@ fn render_create_tab(
         };
         ui.label(
             RichText::new(format!(
-                "Capacity: {} · {} · {}",
+                "{} · {} · {}",
                 format_bytes(total_bytes),
                 st.create_cipher.short_badge(),
                 st.create_kdf.short_badge()
@@ -1219,9 +1227,7 @@ fn render_create_tab(
             .color(p.text_weak),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if theme::primary_button(ui, true, Some(icon::LOCK), "Create Encrypted Container")
-                .clicked()
-            {
+            if theme::primary_button(ui, true, Some(icon::LOCK), "Create Container").clicked() {
                 submit = true;
             }
             if ui.button("Cancel").clicked() {
@@ -1309,16 +1315,19 @@ fn render_create_tab(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_header_tools_tab(
     ui: &mut Ui,
     st: &mut VcModalState,
+    label_w: f32,
+    field_w: f32,
     p: &Palette,
     close_modal: &mut bool,
     toast_after: &mut Option<String>,
 ) {
     ui.label(
         RichText::new(
-            "Instantly change a dismounted container's Password, KDF, or PIM without re-encrypting volume sectors, or export/restore an official 128 KiB .vhb Volume Header Backup.",
+            "Instantly change a dismounted container's Password, KDF, or PIM without re-encrypting volume sectors, or export/restore a 128 KiB .vhb Volume Header Backup.",
         )
         .size(11.6)
         .color(p.text_weak),
@@ -1327,18 +1336,21 @@ fn render_header_tools_tab(
     egui::Grid::new("vc_header_tools_grid")
         .num_columns(2)
         .spacing([12.0, 8.0])
-        .min_col_width(130.0)
+        .min_col_width(label_w)
         .show(ui, |ui| {
             ui.label(RichText::new("Container File").color(p.text_secondary));
             ui.horizontal(|ui| {
+                let path_w = (field_w - 78.0).max(120.0);
                 ui.add_sized(
-                    [315.0, 28.0],
+                    [path_w, 28.0],
                     egui::TextEdit::singleline(&mut st.header_volume_path)
                         .id(Id::unique("vc_hdr_vol_path")),
                 );
-                if ui.button("Browse…").clicked()
+                if ui
+                    .add_sized([72.0, 28.0], egui::Button::new("Browse…"))
+                    .clicked()
                     && let Some(f) = rfd::FileDialog::new()
-                        .add_filter("VeraCrypt / All", &["hc", "tc", "*"])
+                        .add_filter("Encrypted Containers / All", &["hc", "tc", "*"])
                         .pick_file()
                 {
                     st.header_volume_path = f.display().to_string();
@@ -1348,15 +1360,16 @@ fn render_header_tools_tab(
 
             ui.label(RichText::new("Current Password").color(p.text_secondary));
             ui.horizontal(|ui| {
+                let pw_w = (field_w - 110.0).max(120.0);
                 ui.add_sized(
-                    [280.0, 28.0],
+                    [pw_w, 28.0],
                     egui::TextEdit::singleline(&mut st.header_cur_password)
                         .id(Id::unique("vc_hdr_cur_pw"))
                         .password(!st.show_password),
                 );
                 ui.label(RichText::new("PIM:").size(11.5).color(p.text_weak));
                 ui.add_sized(
-                    [70.0, 28.0],
+                    [68.0, 28.0],
                     egui::TextEdit::singleline(&mut st.header_cur_pim)
                         .id(Id::unique("vc_hdr_cur_pim"))
                         .hint_text("Default"),
@@ -1376,15 +1389,16 @@ fn render_header_tools_tab(
 
             ui.label(RichText::new("New Password").color(p.text_secondary));
             ui.horizontal(|ui| {
+                let half_w = ((field_w - 6.0) * 0.5).max(95.0);
                 ui.add_sized(
-                    [192.0, 28.0],
+                    [half_w, 28.0],
                     egui::TextEdit::singleline(&mut st.header_new_password)
                         .id(Id::unique("vc_hdr_new_pw"))
                         .password(!st.show_password)
                         .hint_text("New password…"),
                 );
                 ui.add_sized(
-                    [192.0, 28.0],
+                    [half_w, 28.0],
                     egui::TextEdit::singleline(&mut st.header_new_confirm)
                         .id(Id::unique("vc_hdr_new_confirm"))
                         .password(!st.show_password)
@@ -1400,18 +1414,23 @@ fn render_header_tools_tab(
                 } else {
                     VcKdf::ALL[st.header_new_kdf_choice - 1].short_badge()
                 };
+                let combo_w = (field_w - 135.0).max(130.0);
                 egui::ComboBox::from_id_salt("vc_hdr_new_kdf_combo")
-                    .width(240.0)
+                    .width(combo_w)
                     .selected_text(ktxt)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut st.header_new_kdf_choice, 0, "Keep Current KDF");
                         for (i, k) in VcKdf::ALL.iter().enumerate() {
-                            ui.selectable_value(&mut st.header_new_kdf_choice, i + 1, k.display_name());
+                            ui.selectable_value(
+                                &mut st.header_new_kdf_choice,
+                                i + 1,
+                                k.display_name(),
+                            );
                         }
                     });
                 ui.label(RichText::new("New PIM:").size(11.5).color(p.text_weak));
                 ui.add_sized(
-                    [80.0, 26.0],
+                    [68.0, 26.0],
                     egui::TextEdit::singleline(&mut st.header_new_pim)
                         .id(Id::unique("vc_hdr_new_pim"))
                         .hint_text("Default"),
@@ -1420,16 +1439,16 @@ fn render_header_tools_tab(
             ui.end_row();
         });
 
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        if ui.button("Export Header Backup (.vhb)…").clicked() {
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Export Backup (.vhb)…").clicked() {
             let vol_p = PathBuf::from(st.header_volume_path.trim());
             if !vol_p.exists() {
-                st.error = Some("Select an existing VeraCrypt container file first.".into());
+                st.error = Some("Select an existing encrypted container file first.".into());
             } else if let Some(out_vhb) = rfd::FileDialog::new()
-                .set_title("Save 128 KiB VeraCrypt Header Backup (.vhb)")
+                .set_title("Save 128 KiB Volume Header Backup (.vhb)")
                 .set_file_name("header-backup.vhb")
-                .add_filter("VeraCrypt Header Backup (.vhb)", &["vhb"])
+                .add_filter("Volume Header Backup (.vhb)", &["vhb"])
                 .save_file()
             {
                 let mut cur = VcCredentials::with_password(st.header_cur_password.clone());
@@ -1448,13 +1467,13 @@ fn render_header_tools_tab(
             }
         }
 
-        if ui.button("Restore Header (.vhb)…").clicked() {
+        if ui.button("Restore (.vhb)…").clicked() {
             let vol_p = PathBuf::from(st.header_volume_path.trim());
             if !vol_p.exists() {
-                st.error = Some("Select the target VeraCrypt container file first.".into());
+                st.error = Some("Select the target encrypted container file first.".into());
             } else if let Some(in_vhb) = rfd::FileDialog::new()
-                .set_title("Select VeraCrypt Header Backup (.vhb)")
-                .add_filter("VeraCrypt Header Backup", &["vhb", "*"])
+                .set_title("Select Volume Header Backup (.vhb)")
+                .add_filter("Volume Header Backup", &["vhb", "*"])
                 .pick_file()
             {
                 let mut cur = VcCredentials::with_password(st.header_cur_password.clone());
@@ -1474,7 +1493,7 @@ fn render_header_tools_tab(
             if theme::primary_button(ui, true, Some(icon::LOCK), "Re-Key Headers").clicked() {
                 let vol_p = PathBuf::from(st.header_volume_path.trim());
                 if !vol_p.exists() {
-                    st.error = Some("Select an existing VeraCrypt container file.".into());
+                    st.error = Some("Select an existing encrypted container file.".into());
                     return;
                 }
                 if st.header_new_password.is_empty() {
@@ -1500,7 +1519,7 @@ fn render_header_tools_tab(
                         st.info_msg = Some(
                             "Successfully re-keyed Primary & Backup volume headers!".into(),
                         );
-                        *toast_after = Some("Re-keyed VeraCrypt volume headers".into());
+                        *toast_after = Some("Re-keyed encrypted volume headers".into());
                     }
                     Err(e) => st.error = Some(e.to_string()),
                 }
@@ -1519,16 +1538,16 @@ fn render_keyfiles_picker(
     p: &Palette,
     toast_after: &mut Option<String>,
 ) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let summary = if keyfiles.is_empty() {
-            "None attached".to_owned()
+            "None".to_owned()
         } else if keyfiles.len() == 1 {
             keyfiles[0]
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "1 keyfile".into())
         } else {
-            format!("{} keyfiles / directories", keyfiles.len())
+            format!("{} keyfiles", keyfiles.len())
         };
         ui.label(RichText::new(summary).size(11.8).color(if keyfiles.is_empty() {
             p.text_weak
@@ -1538,7 +1557,7 @@ fn render_keyfiles_picker(
 
         if ui.small_button("+ File").clicked()
             && let Some(files) = rfd::FileDialog::new()
-                .set_title("Select VeraCrypt Keyfile(s)")
+                .set_title("Select Container Keyfile(s)")
                 .pick_files()
         {
             keyfiles.extend(files);
@@ -1554,8 +1573,8 @@ fn render_keyfiles_picker(
             keyfiles.push(dir);
         }
         if ui
-            .small_button("Generate Keyfile…")
-            .on_hover_text("Create a 1,024-byte CSPRNG + mouse-entropy keyfile and attach it")
+            .small_button("Generate…")
+            .on_hover_text("Create a 1,024-byte CSPRNG + pointer-entropy keyfile and attach it")
             .clicked()
             && let Some(dest) = rfd::FileDialog::new()
                 .set_title("Generate 1,024-byte CSPRNG Keyfile")

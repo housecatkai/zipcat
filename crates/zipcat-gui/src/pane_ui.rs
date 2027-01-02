@@ -348,13 +348,13 @@ fn compute_dual_context(
                 } else {
                     format!("{arrow} 🔒 Encrypt")
                 },
-                copy_tip: "Encrypt & import selected local items into mounted VeraCrypt volume".into(),
+                copy_tip: "Encrypt & import selected local items into mounted encrypted volume".into(),
                 move_label: Some(if is_left {
                     format!("Move {arrow}")
                 } else {
                     format!("{arrow} Move")
                 }),
-                move_tip: "Encrypt into VeraCrypt volume and remove plaintext source".into(),
+                move_tip: "Encrypt into volume and remove plaintext source".into(),
                 same_server_instant: false,
             })
         }
@@ -373,7 +373,7 @@ fn compute_dual_context(
                         format!("{arrow} Move")
                     }
                 }),
-                move_tip: "Extract to local folder and remove from VeraCrypt volume".into(),
+                move_tip: "Extract to local folder and remove from encrypted volume".into(),
                 same_server_instant: false,
             })
         }
@@ -394,7 +394,7 @@ fn compute_dual_context(
             } else {
                 format!("{arrow} Vault Copy")
             },
-            copy_tip: "Stream directly between mounted encrypted VeraCrypt volumes".into(),
+            copy_tip: "Stream directly between mounted encrypted volumes".into(),
             move_label: (!s_sum.read_only).then(|| {
                 if s_id == d_id {
                     if is_left {
@@ -420,7 +420,7 @@ fn compute_dual_context(
                 } else {
                     format!("{arrow} Unpack")
                 },
-                copy_tip: "Extract archive entries directly into the mounted VeraCrypt volume"
+                copy_tip: "Extract archive entries directly into the mounted encrypted volume"
                     .into(),
                 move_label: None,
                 move_tip: String::new(),
@@ -1070,7 +1070,7 @@ fn draw_address_leading_icon(ui: &mut Ui, pane: &ExplorerPane, _p: &Palette) {
         let lbl = ui.label(theme::icon_text(ui, icon::LOCK, "🔒", 11.8, PURPLE));
         if let PaneLocation::VeraCrypt { summary, .. } = &pane.location {
             lbl.on_hover_text(format!(
-                "Mounted VeraCrypt Encrypted Volume\nCipher: {}\nHeader KDF: {}\nFilesystem: {}",
+                "Mounted ZipCat Encrypted Volume\nCipher: {}\nHeader KDF: {}\nFilesystem: {}",
                 summary.cipher.display_name(),
                 summary.kdf.display_name(),
                 summary.filesystem.short_badge()
@@ -1902,7 +1902,7 @@ fn render_local_table(
                                             .inner_margin(Margin::symmetric(7, 2))
                                             .show(ui, |ui| {
                                                 ui.label(
-                                                    RichText::new("VERACRYPT")
+                                                    RichText::new("ENCRYPTED")
                                                         .size(10.8)
                                                         .strong()
                                                         .color(PURPLE),
@@ -1976,7 +1976,7 @@ fn render_local_context_menu(
     } else {
         if ui
             .button(
-                RichText::new("🔒 Mount as VeraCrypt Volume…")
+                RichText::new("🔒 Mount Encrypted Volume…")
                     .strong()
                     .color(PURPLE),
             )
@@ -1986,7 +1986,7 @@ fn render_local_context_menu(
             ui.close();
         }
         if is_veracrypt_extension(&item.path)
-            && ui.button("Re-Key / Backup VeraCrypt Header…").clicked()
+            && ui.button("Re-Key / Backup Volume Header…").clicked()
         {
             actions.push(PaneAction::OpenVcHeaderTools(item.path.clone()));
             ui.close();
@@ -3409,7 +3409,7 @@ fn render_vc_connection_strip(
                                 .strong()
                                 .color(p.accent_text),
                         )
-                        .on_hover_text("Browse this mounted VeraCrypt vault in both Dual-Pane views")
+                        .on_hover_text("Browse this mounted encrypted vault in both Dual-Pane views")
                         .clicked()
                     {
                         actions.push(PaneAction::CloneVcToOtherPane);

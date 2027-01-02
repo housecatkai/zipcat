@@ -62,7 +62,7 @@ pub fn derive_header_keys(
         VcKdf::Argon2id => {
             if truecrypt_legacy {
                 return Err(VcError::InvalidParameter(
-                    "Legacy TrueCrypt volumes do not use Argon2id".into(),
+                    "Legacy container format does not support Argon2id".into(),
                 ));
             }
             let (m_kib, t_cost) = argon2id_params(pim);

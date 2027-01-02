@@ -165,15 +165,12 @@ pub fn render_inspector(ui: &mut Ui, ctx: &egui::Context, app: &mut ZipCatApp, p
                             .id_salt("inspector_preview_scroll")
                             .max_height(155.0)
                             .show(ui, |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&app.inspector.preview_text)
-                                            .monospace()
-                                            .size(11.2)
-                                            .color(p.text_secondary),
-                                    )
-                                    .selectable(true),
-                                );
+                                ui.add(egui::Label::new(
+                                    RichText::new(&app.inspector.preview_text)
+                                        .monospace()
+                                        .size(11.2)
+                                        .color(p.text_secondary),
+                                ));
                             });
                     });
             });

@@ -25,7 +25,7 @@ use zipcat_vc::{
 #[command(
     name = "zc",
     version,
-    about = "ZipCat — Fast, multi-threaded Rust archive, VeraCrypt container & SFTP/FTPS manager"
+    about = "ZipCat — Fast, multi-threaded Rust archive, ZipCat Encryption System & SFTP/FTPS manager"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -83,7 +83,8 @@ enum Command {
         #[command(subcommand)]
         action: NetCommand,
     },
-    /// VeraCrypt 1.26+ encrypted file containers & drives (create, mount, browse, extract, rekey, benchmark)
+    /// ZipCat Encryption System — encrypted file containers & drives (create, mount, browse, extract, rekey, benchmark)
+    #[command(alias = "vault")]
     Vc {
         #[command(subcommand)]
         action: VcCommand,
@@ -165,7 +166,7 @@ enum ServerOpKind {
 
 #[derive(Subcommand)]
 enum VcCommand {
-    /// Create and format a new VeraCrypt (.hc) encrypted file container
+    /// Create and format a new encrypted (.hc) file container
     Create {
         container: PathBuf,
         /// Container size in MiB (minimum 2 MiB)
@@ -189,7 +190,7 @@ enum VcCommand {
         #[arg(long)]
         quick: bool,
     },
-    /// Inspect an existing VeraCrypt container or drive header & capacity
+    /// Inspect an existing encrypted container or drive header & capacity
     Info {
         volume: PathBuf,
         #[arg(short, long, default_value = "")]
@@ -198,12 +199,12 @@ enum VcCommand {
         keyfiles: Vec<PathBuf>,
         #[arg(long)]
         pim: Option<u32>,
-        #[arg(long)]
-        truecrypt: bool,
+        #[arg(long, alias = "truecrypt")]
+        legacy: bool,
         #[arg(long)]
         backup_header: bool,
     },
-    /// List files and directories inside a VeraCrypt container without mounting a drive letter
+    /// List files and directories inside an encrypted container without mounting a drive letter
     Ls {
         volume: PathBuf,
         #[arg(default_value = "")]
@@ -214,10 +215,10 @@ enum VcCommand {
         keyfiles: Vec<PathBuf>,
         #[arg(long)]
         pim: Option<u32>,
-        #[arg(long)]
-        truecrypt: bool,
+        #[arg(long, alias = "truecrypt")]
+        legacy: bool,
     },
-    /// Extract a file or folder from inside a VeraCrypt container to local disk
+    /// Extract a file or folder from inside an encrypted container to local disk
     Get {
         volume: PathBuf,
         vc_path: String,
@@ -229,10 +230,10 @@ enum VcCommand {
         keyfiles: Vec<PathBuf>,
         #[arg(long)]
         pim: Option<u32>,
-        #[arg(long)]
-        truecrypt: bool,
+        #[arg(long, alias = "truecrypt")]
+        legacy: bool,
     },
-    /// Copy local file(s) or folder(s) directly into a VeraCrypt container
+    /// Copy local file(s) or folder(s) directly into an encrypted container
     Put {
         volume: PathBuf,
         #[arg(required = true)]
@@ -246,7 +247,7 @@ enum VcCommand {
         #[arg(long)]
         pim: Option<u32>,
     },
-    /// Mount a VeraCrypt container onto a real Windows drive letter (requires WinFsp) until Enter is pressed
+    /// Mount an encrypted container onto a real Windows drive letter (requires WinFsp) until Enter is pressed
     Mount {
         volume: PathBuf,
         #[arg(short, long)]
@@ -259,10 +260,10 @@ enum VcCommand {
         pim: Option<u32>,
         #[arg(long)]
         read_only: bool,
-        #[arg(long)]
-        truecrypt: bool,
+        #[arg(long, alias = "truecrypt")]
+        legacy: bool,
     },
-    /// Instantly re-key a VeraCrypt volume's password, KDF, or PIM without re-encrypting volume data
+    /// Instantly re-key an encrypted volume's password, KDF, or PIM without re-encrypting volume data
     Rekey {
         volume: PathBuf,
         #[arg(short, long)]
@@ -276,9 +277,9 @@ enum VcCommand {
         #[arg(long)]
         new_pim: Option<u32>,
     },
-    /// Generate a 1,024-byte CSPRNG VeraCrypt keyfile
+    /// Generate a 1,024-byte CSPRNG container keyfile
     Keyfile { output: PathBuf },
-    /// Benchmark multi-core XTS encryption/decryption speed across all 15 VeraCrypt cipher suites
+    /// Benchmark multi-core XTS encryption/decryption speed across all 15 XTS cipher suites
     Bench,
 }
 
@@ -748,7 +749,7 @@ fn run_vc_command(action: VcCommand) -> Result<()> {
             };
             create_veracrypt_container(&opts, None)?;
             println!(
-                "Created VeraCrypt container {} ({size_mib} MiB · {} · {} · {})",
+                "Created encrypted container {} ({size_mib} MiB · {} · {} · {})",
                 container.display(),
                 VcCipherSuite::from(cipher).short_badge(),
                 VcKdf::from(kdf).short_badge(),
@@ -760,14 +761,14 @@ fn run_vc_command(action: VcCommand) -> Result<()> {
             password,
             keyfiles,
             pim,
-            truecrypt,
+            legacy,
             backup_header,
         } => {
             let mgr = VcManager::new();
             let mut creds = VcCredentials::with_password(password);
             creds.keyfiles = keyfiles;
             creds.pim = pim;
-            creds.truecrypt_legacy = truecrypt;
+            creds.truecrypt_legacy = legacy;
             let s = mgr.mount(&VcMountOptions {
                 target_path: volume,
                 credentials: creds,
@@ -789,7 +790,7 @@ fn run_vc_command(action: VcCommand) -> Result<()> {
                     "Standard Volume"
                 },
                 if s.is_legacy_truecrypt {
-                    " (Legacy TrueCrypt)"
+                    " (Legacy Container)"
                 } else {
                     ""
                 }
@@ -802,13 +803,13 @@ fn run_vc_command(action: VcCommand) -> Result<()> {
             password,
             keyfiles,
             pim,
-            truecrypt,
+            legacy,
         } => {
             let mgr = VcManager::new();
             let mut creds = VcCredentials::with_password(password);
             creds.keyfiles = keyfiles;
             creds.pim = pim;
-            creds.truecrypt_legacy = truecrypt;
+            creds.truecrypt_legacy = legacy;
             let s = mgr.mount(&VcMountOptions {
                 target_path: volume,
                 credentials: creds,
@@ -837,13 +838,13 @@ fn run_vc_command(action: VcCommand) -> Result<()> {
             password,
             keyfiles,
             pim,
-            truecrypt,
+            legacy,
         } => {
             let mgr = VcManager::new();
             let mut creds = VcCredentials::with_password(password);
             creds.keyfiles = keyfiles;
             creds.pim = pim;
-            creds.truecrypt_legacy = truecrypt;
+            creds.truecrypt_legacy = legacy;
             let s = mgr.mount(&VcMountOptions {
                 target_path: volume,
                 credentials: creds,
@@ -892,7 +893,7 @@ fn run_vc_command(action: VcCommand) -> Result<()> {
             keyfiles,
             pim,
             read_only,
-            truecrypt,
+            legacy,
         } => {
             if !zipcat_sys::is_winfsp_available() {
                 return Err(anyhow!(
@@ -903,7 +904,7 @@ fn run_vc_command(action: VcCommand) -> Result<()> {
             let mut creds = VcCredentials::with_password(password);
             creds.keyfiles = keyfiles;
             creds.pim = pim;
-            creds.truecrypt_legacy = truecrypt;
+            creds.truecrypt_legacy = legacy;
             let s = mgr.mount(&VcMountOptions {
                 target_path: volume,
                 credentials: creds,
@@ -939,18 +940,18 @@ fn run_vc_command(action: VcCommand) -> Result<()> {
             next.pim = new_pim;
             rekey_volume_header(&volume, &cur, &next)?;
             println!(
-                "Re-keyed Primary and Backup VeraCrypt headers on {}.",
+                "Re-keyed Primary and Backup volume headers on {}.",
                 volume.display()
             );
         }
         VcCommand::Keyfile { output } => {
             generate_random_keyfile(&output, &[])?;
-            println!("Generated 1,024-byte CSPRNG VeraCrypt keyfile at {}", output.display());
+            println!("Generated 1,024-byte CSPRNG keyfile at {}", output.display());
         }
         VcCommand::Bench => {
             println!(
                 "{:<44} {:>14} {:>14}",
-                "VERACRYPT XTS CIPHER SUITE", "ENCRYPT", "DECRYPT"
+                "ZIPCAT XTS CIPHER SUITE", "ENCRYPT", "DECRYPT"
             );
             println!("{}", "-".repeat(74));
             for row in benchmark_all_cipher_suites(8 * 1024 * 1024) {

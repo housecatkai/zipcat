@@ -2,6 +2,16 @@
 
 All notable changes to **ZipCat** will be documented in this file.
 
+## [1.4.1]
+
+### Changed
+- **Rebranded to ZipCat Encryption System**: Unified all UI titles, tooltips, sidebar entries, badges, CLI help text, and documentation under **ZipCat Encryption System** while maintaining 100% compatibility with standard `.hc` / `.tc` encrypted containers, `.vhb` header backups, all 15 XTS cipher suites, all 6 KDFs, keyfiles, PIM, and hidden volumes.
+- **DPI-Responsive & Uniform Pop-Up Dialogs**: Rebuilt the **Compress**, **Extract**, **Encrypt**, **Remote Connections**, **ZipCat Encryption System**, and **Settings** modals around shared DPI- and viewport-responsive width/height layout primitives so every input, dropdown, slider, and tab dynamically scales without clipping or horizontal overflow across display scales (`100%`–`200%`).
+- **Non-Highlightable Static UI Text**: Disabled fixed-label text selection (`style.interaction.selectable_labels = false`) outside of interactive text fields and the File Explorer so static UI labels never accidentally highlight while clicking or dragging.
+
+### Fixed
+- **Modal Close (`✕`) Button Alignment**: Replaced ad-hoc per-modal headers with a single full-width `theme::modal_header` pinned to each dialog's exact outer width so the Close (`✕`) button always sits flush in the top-right corner of every pop-up window rather than drifting with inner content.
+
 ## [1.4.0]
 
 ### Added

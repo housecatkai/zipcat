@@ -38,33 +38,11 @@ pub fn render_top_priority_network_modal(
 }
 
 fn net_modal_frame(p: &Palette) -> egui::Frame {
-    egui::Frame::new()
-        .fill(p.window_bg)
-        .stroke(Stroke::new(1.0_f32, p.border_ctrl))
-        .corner_radius(theme::SURFACE_RADIUS)
-        .inner_margin(Margin::same(16))
-        .shadow(egui::Shadow {
-            offset: [0, 8],
-            blur: 24,
-            spread: 0,
-            color: Color32::from_black_alpha(120),
-        })
+    theme::modal_frame(p)
 }
 
-fn net_modal_header(ui: &mut Ui, title: &str, p: &Palette) -> bool {
-    let mut close = false;
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(title).size(15.5).strong().color(p.text_primary));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let btn = egui::Button::new(theme::icon_text(ui, icon::CLOSE, "✕", 11.5, p.text_weak))
-                .fill(Color32::TRANSPARENT)
-                .stroke(Stroke::NONE);
-            if ui.add(btn).clicked() {
-                close = true;
-            }
-        });
-    });
-    close
+fn net_modal_header(ui: &mut Ui, leading_icon: Option<(char, Color32)>, title: &str, p: &Palette) -> bool {
+    theme::modal_header(ui, leading_icon, title, p)
 }
 
 // ============================================================================
@@ -87,13 +65,26 @@ pub fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &P
     // Cached once when opening the modal (never block the UI thread calling WaitNamedPipeW at 60 Hz!).
     let agent_live = app.site_modal.ssh_agent_available;
 
+    let modal_w = theme::modal_width(ctx, 720.0);
+    let left_outer_w = (modal_w * 0.28).clamp(155.0, 205.0);
+    let left_inner_w = (left_outer_w - 18.0).max(135.0);
+    let right_col_w = (modal_w - left_outer_w - 14.0).max(240.0);
+    let label_w = (right_col_w * 0.24).clamp(92.0, 114.0);
+    let field_w = (right_col_w - label_w - 14.0).max(140.0);
+    let body_max_h = theme::modal_max_body_height(ctx, 210.0);
+
     let modal = egui::Modal::new(Id::unique("site_manager_modal"))
         .frame(net_modal_frame(p))
         .show(ctx, |ui| {
-            ui.set_width(690.0);
+            ui.set_width(modal_w);
             ui.spacing_mut().item_spacing.y = 10.0;
 
-            if net_modal_header(ui, "Remote Connections — SFTP / SSH / FTPS / FTP", p) {
+            if net_modal_header(
+                ui,
+                Some((icon::GLOBE, GREEN)),
+                "Remote Connections — SFTP / SSH / FTPS / FTP",
+                p,
+            ) {
                 app.site_modal.open = false;
             }
 
@@ -167,8 +158,8 @@ pub fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &P
                     .corner_radius(theme::SURFACE_RADIUS)
                     .inner_margin(Margin::same(8))
                     .show(ui, |ui| {
-                        ui.set_width(195.0);
-                        ui.set_min_height(315.0);
+                        ui.set_width(left_inner_w);
+                        ui.set_min_height(body_max_h.min(315.0));
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new("SAVED SITES")
@@ -204,7 +195,7 @@ pub fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &P
                         } else {
                             egui::ScrollArea::vertical()
                                 .id_salt("saved_sites_scroll")
-                                .max_height(275.0)
+                                .max_height((body_max_h - 40.0).max(140.0))
                                 .show(ui, |ui| {
                                     for site in &saved_sites {
                                         let is_sel = app.site_modal.selected_site_id.as_deref()
@@ -243,7 +234,7 @@ pub fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &P
 
                 // Right Column: Connection Profile Form
                 ui.vertical(|ui| {
-                    ui.set_width(455.0);
+                    ui.set_width(right_col_w);
                     ui.spacing_mut().item_spacing.y = 8.0;
 
                     // Unencrypted plain FTP warning banner
@@ -276,15 +267,19 @@ pub fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &P
                     }
 
                     let mut enter_submit = false;
+                    egui::ScrollArea::vertical()
+                        .id_salt("site_form_scroll")
+                        .max_height(body_max_h)
+                        .show(ui, |ui| {
                     egui::Grid::new("site_form_grid")
                         .num_columns(2)
                         .spacing([12.0, 8.0])
-                        .min_col_width(110.0)
+                        .min_col_width(label_w)
                         .show(ui, |ui| {
                             ui.label(RichText::new("Protocol").color(p.text_secondary));
                             let prev_proto = app.site_modal.draft.protocol;
                             egui::ComboBox::from_id_salt("site_proto_combo")
-                                .width(320.0)
+                                .width(field_w)
                                 .selected_text(app.site_modal.draft.protocol.display_name())
                                 .show_ui(ui, |ui| {
                                     for proto in ProtocolKind::ALL {
@@ -308,7 +303,7 @@ pub fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &P
 
                             ui.label(RichText::new("Site Label").color(p.text_secondary));
                             ui.add_sized(
-                                [320.0, 26.0],
+                                [field_w, 26.0],
                                 egui::TextEdit::singleline(&mut app.site_modal.draft.label)
                                     .id(Id::unique("site_label_input"))
                                     .hint_text("Optional bookmark name (e.g. Prod NAS)"),
@@ -317,8 +312,9 @@ pub fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &P
 
                             ui.label(RichText::new("Host & Port").color(p.text_secondary));
                             ui.horizontal(|ui| {
+                                let host_w = (field_w - 82.0).max(110.0);
                                 let host_resp = ui.add_sized(
-                                    [238.0, 26.0],
+                                    [host_w, 26.0],
                                     egui::TextEdit::singleline(&mut app.site_modal.draft.host)
                                         .id(Id::unique("site_host_input"))
                                         .hint_text("hostname, IP, or sftp://user@host"),
@@ -343,7 +339,7 @@ pub fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &P
 
                             ui.label(RichText::new("Username").color(p.text_secondary));
                             let user_resp = ui.add_sized(
-                                [320.0, 26.0],
+                                [field_w, 26.0],
                                 egui::TextEdit::singleline(&mut app.site_modal.draft.username)
                                     .id(Id::unique("site_user_input"))
                                     .hint_text("root / deploy / anonymous"),
@@ -369,7 +365,7 @@ pub fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &P
                                 "Anonymous",
                             ];
                             egui::ComboBox::from_id_salt("site_auth_combo")
-                                .width(320.0)
+                                .width(field_w)
                                 .selected_text(auth_labels[app.site_modal.auth_choice.min(4)])
                                 .show_ui(ui, |ui| {
                                     ui.selectable_value(
@@ -405,15 +401,18 @@ pub fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &P
                             if app.site_modal.auth_choice == 2 {
                                 ui.label(RichText::new("Key File").color(p.text_secondary));
                                 ui.horizontal(|ui| {
+                                    let kf_w = (field_w - 78.0).max(100.0);
                                     ui.add_sized(
-                                        [246.0, 26.0],
+                                        [kf_w, 26.0],
                                         egui::TextEdit::singleline(
                                             &mut app.site_modal.key_file_input,
                                         )
                                         .id(Id::unique("site_keyfile_input"))
                                         .hint_text("C:\\Users\\...\\.ssh\\id_ed25519"),
                                     );
-                                    if ui.button("Browse…").clicked()
+                                    if ui
+                                        .add_sized([72.0, 26.0], egui::Button::new("Browse…"))
+                                        .clicked()
                                         && let Some(f) = rfd::FileDialog::new()
                                             .set_title("Select SSH Private Key")
                                             .pick_file()
@@ -427,7 +426,7 @@ pub fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &P
                             if app.site_modal.auth_choice == 3 {
                                 ui.label(RichText::new("Private Key").color(p.text_secondary));
                                 ui.add_sized(
-                                    [320.0, 56.0],
+                                    [field_w, 56.0],
                                     egui::TextEdit::multiline(&mut app.site_modal.inline_key_input)
                                         .id(Id::unique("site_inlinekey_input"))
                                         .font(egui::TextStyle::Monospace)
@@ -444,8 +443,9 @@ pub fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &P
                                 };
                                 ui.label(RichText::new(pw_lbl).color(p.text_secondary));
                                 ui.horizontal(|ui| {
+                                    let pw_w = (field_w - 60.0).max(100.0);
                                     let pw_resp = ui.add_sized(
-                                        [262.0, 26.0],
+                                        [pw_w, 26.0],
                                         egui::TextEdit::singleline(
                                             &mut app.site_modal.password_input,
                                         )
@@ -467,7 +467,10 @@ pub fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &P
                                     } else {
                                         "Show"
                                     };
-                                    if ui.small_button(eye).clicked() {
+                                    if ui
+                                        .add_sized([52.0, 26.0], egui::Button::new(eye))
+                                        .clicked()
+                                    {
                                         app.site_modal.show_secret = !app.site_modal.show_secret;
                                     }
                                 });
@@ -476,7 +479,7 @@ pub fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &P
 
                             ui.label(RichText::new("Remote Folder").color(p.text_secondary));
                             let dir_resp = ui.add_sized(
-                                [320.0, 26.0],
+                                [field_w, 26.0],
                                 egui::TextEdit::singleline(
                                     &mut app.site_modal.draft.default_remote_dir,
                                 )
@@ -502,6 +505,7 @@ pub fn render_site_manager_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &P
                                 ui.end_row();
                             }
                         });
+                    });
 
                     if enter_submit {
                         connect_single = true;
@@ -630,18 +634,25 @@ fn render_host_key_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
     let mut trust_clicked = false;
     let mut abort_clicked = false;
 
+    let modal_w = theme::modal_width(ctx, 480.0);
+
     let modal = egui::Modal::new(Id::unique("ssh_host_key_modal"))
         .frame(net_modal_frame(p))
         .show(ctx, |ui| {
-            ui.set_width(470.0);
+            ui.set_width(modal_w);
             ui.spacing_mut().item_spacing.y = 10.0;
 
             let title = if is_mismatch {
-                "⚠ WARNING: SSH Host Key Has Changed!"
+                "WARNING: SSH Host Key Has Changed!"
             } else {
                 "Verify SSH Server Host Fingerprint"
             };
-            if net_modal_header(ui, title, p) {
+            let hdr_icon = if is_mismatch {
+                Some((icon::WARNING, BAD))
+            } else {
+                Some((icon::LOCK, GREEN))
+            };
+            if net_modal_header(ui, hdr_icon, title, p) {
                 abort_clicked = true;
             }
 
@@ -755,10 +766,12 @@ fn render_vault_passphrase_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &P
     let mut submit = false;
     let is_enable = app.vault_modal.mode == VaultModalMode::EnableMasterPassphrase;
 
+    let modal_w = theme::modal_width(ctx, 430.0);
+
     let modal = egui::Modal::new(Id::unique("vault_passphrase_modal"))
         .frame(net_modal_frame(p))
         .show(ctx, |ui| {
-            ui.set_width(420.0);
+            ui.set_width(modal_w);
             ui.spacing_mut().item_spacing.y = 10.0;
 
             let title = if is_enable {
@@ -766,7 +779,7 @@ fn render_vault_passphrase_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &P
             } else {
                 "Unlock Encrypted Credential Vault"
             };
-            if net_modal_header(ui, title, p) {
+            if net_modal_header(ui, Some((icon::LOCK, GREEN)), title, p) {
                 app.vault_modal.open = false;
             }
 
@@ -882,12 +895,13 @@ fn render_remote_mkdir_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palet
     let mut close = false;
 
     if let Some(st) = &mut app.remote_mkdir_modal {
+        let modal_w = theme::modal_width(ctx, 390.0);
         let modal = egui::Modal::new(Id::unique("remote_mkdir_modal"))
             .frame(net_modal_frame(p))
             .show(ctx, |ui| {
-                ui.set_width(370.0);
+                ui.set_width(modal_w);
                 ui.spacing_mut().item_spacing.y = 10.0;
-                if net_modal_header(ui, "New Remote Folder", p) {
+                if net_modal_header(ui, Some((icon::NEW_FOLDER, ACCENT)), "New Remote Folder", p) {
                     close = true;
                 }
                 ui.label(

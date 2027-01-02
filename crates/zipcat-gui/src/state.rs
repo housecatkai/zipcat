@@ -4129,7 +4129,7 @@ impl ZipCatApp {
                     let is_sec = self.prefs.dual_pane && self.secondary_focused;
                     self.open_vc_manager(VcModalTab::Mount, Some(target_path), is_sec);
                     self.show_toast(format!(
-                        "Created VeraCrypt container {name} — enter password to mount"
+                        "Created encrypted container {name} — enter password to mount"
                     ));
                 }
                 Ok(JobCompletion::VcMounted {
@@ -4259,7 +4259,7 @@ impl ZipCatApp {
             self.prefs.save();
         }
         self.navigate_vc_dir(mid, dir_c, !from_secondary, true);
-        self.show_toast("Opened mounted VeraCrypt vault in both Dual-Pane views");
+        self.show_toast("Opened mounted encrypted vault in both Dual-Pane views");
     }
 
     pub fn dismount_vc_volume(&mut self, mount_id: VcMountId) {
@@ -4278,7 +4278,7 @@ impl ZipCatApp {
         if self.vc.dismount(mount_id) {
             self.drives = list_drives();
             self.sync_inspector();
-            self.show_toast("Dismounted VeraCrypt volume and zeroized master keys");
+            self.show_toast("Dismounted encrypted volume and zeroized master keys");
         }
     }
 
@@ -4301,7 +4301,7 @@ impl ZipCatApp {
                 "Emergency Dismount complete — closed {count} volume(s) and zeroized all master keys"
             ));
         } else {
-            self.show_toast("No VeraCrypt volumes are currently mounted");
+            self.show_toast("No encrypted volumes are currently mounted");
         }
     }
 
@@ -4333,7 +4333,7 @@ impl ZipCatApp {
         });
 
         self.job = Some(RunningJob {
-            title: format!("Unlocking VeraCrypt volume {name}…"),
+            title: format!("Unlocking encrypted volume {name}…"),
             tracker,
             rx,
         });
@@ -4365,7 +4365,7 @@ impl ZipCatApp {
         });
 
         self.job = Some(RunningJob {
-            title: format!("Creating VeraCrypt container {name} ({badge})…"),
+            title: format!("Creating encrypted container {name} ({badge})…"),
             tracker,
             rx,
         });
@@ -4390,7 +4390,7 @@ impl ZipCatApp {
             return;
         };
         if vol.is_read_only_mount() {
-            self.show_toast("Target VeraCrypt volume is mounted read-only");
+            self.show_toast("Target encrypted volume is mounted read-only");
             return;
         }
 
@@ -4402,7 +4402,7 @@ impl ZipCatApp {
             let res: Result<JobCompletion, ZipCatError> = (|| {
                 let total_bytes: u64 = local_paths.iter().map(|p| sum_local_bytes(p)).sum();
                 t_clone.set_totals(local_paths.len() as u64, total_bytes);
-                t_clone.set_phase("Encrypting into VeraCrypt container…");
+                t_clone.set_phase("Encrypting into volume container…");
                 let mut count = 0usize;
                 for src in &local_paths {
                     vol.import_local_path(src, &dest_vc_dir, Some(&t_clone))
@@ -4421,7 +4421,7 @@ impl ZipCatApp {
                 }
                 Ok(JobCompletion::Modified {
                     message: format!(
-                        "{} {count} item(s) into VeraCrypt vault",
+                        "{} {count} item(s) into encrypted vault",
                         if delete_source_after {
                             "Moved"
                         } else {
@@ -4434,7 +4434,7 @@ impl ZipCatApp {
         });
 
         self.job = Some(RunningJob {
-            title: "Encrypting files into VeraCrypt volume…".into(),
+            title: "Encrypting files into volume…".into(),
             tracker,
             rx,
         });
@@ -4467,7 +4467,7 @@ impl ZipCatApp {
             let res: Result<JobCompletion, ZipCatError> = (|| {
                 let total_bytes: u64 = entries.iter().map(|e| e.size).sum();
                 t_clone.set_totals(entries.len() as u64, total_bytes);
-                t_clone.set_phase("Decrypting from VeraCrypt container…");
+                t_clone.set_phase("Decrypting from encrypted container…");
                 let mut count = 0usize;
                 for ent in &entries {
                     vol.extract_to_local_dir(&ent.full_path, &local_dest_dir, Some(&t_clone))
@@ -4496,7 +4496,7 @@ impl ZipCatApp {
         });
 
         self.job = Some(RunningJob {
-            title: "Decrypting files from VeraCrypt volume…".into(),
+            title: "Decrypting files from encrypted volume…".into(),
             tracker,
             rx,
         });
@@ -4521,7 +4521,7 @@ impl ZipCatApp {
             return;
         };
         if dst_vol.is_read_only_mount() {
-            self.show_toast("Destination VeraCrypt volume is read-only");
+            self.show_toast("Destination encrypted volume is read-only");
             return;
         }
 
@@ -4557,7 +4557,7 @@ impl ZipCatApp {
                 let staging = zipcat_sys::create_ephemeral_drag_dir()
                     .map_err(|e| ZipCatError::Io(std::io::Error::other(e.to_string())))?;
                 t_clone.set_totals(entries.len() as u64, entries.iter().map(|e| e.size).sum());
-                t_clone.set_phase("Relaying between encrypted VeraCrypt volumes…");
+                t_clone.set_phase("Relaying between encrypted volumes…");
                 let mut count = 0usize;
                 for ent in &entries {
                     let local_tmp = match src_vol.extract_to_local_dir(
@@ -4594,7 +4594,7 @@ impl ZipCatApp {
         });
 
         self.job = Some(RunningJob {
-            title: "Transferring between VeraCrypt volumes…".into(),
+            title: "Transferring between encrypted volumes…".into(),
             tracker,
             rx,
         });
@@ -4617,7 +4617,7 @@ impl ZipCatApp {
             return;
         };
         if dst_vol.is_read_only_mount() {
-            self.show_toast("Destination VeraCrypt volume is read-only");
+            self.show_toast("Destination encrypted volume is read-only");
             return;
         }
 
@@ -4648,7 +4648,7 @@ impl ZipCatApp {
                         return Err(e);
                     }
                 };
-                t_clone.set_phase("Encrypting extracted entries into VeraCrypt vault…");
+                t_clone.set_phase("Encrypting extracted entries into vault…");
                 if let Ok(rd) = fs::read_dir(&staging) {
                     for ent in rd.flatten() {
                         if let Err(e) = dst_vol.import_local_path(&ent.path(), &dst_vc_dir, None) {
@@ -4659,14 +4659,14 @@ impl ZipCatApp {
                 }
                 let _ = fs::remove_dir_all(&staging);
                 Ok(JobCompletion::Modified {
-                    message: format!("Unpacked {count} archive entry/entries into VeraCrypt vault"),
+                    message: format!("Unpacked {count} archive entry/entries into encrypted vault"),
                 })
             })();
             let _ = tx.send(res);
         });
 
         self.job = Some(RunningJob {
-            title: "Unpacking archive into VeraCrypt volume…".into(),
+            title: "Unpacking archive into encrypted volume…".into(),
             tracker,
             rx,
         });

@@ -5,12 +5,12 @@
 <h1 align="center">ZipCat</h1>
 
 <p align="center">
-  <strong>Fast, lightweight, multi-threaded Windows archive, VeraCrypt container &amp; SFTP/FTPS manager written entirely in Rust.</strong><br>
-  <em>Archiving, extraction, VeraCrypt encrypted volumes &amp; drives, and AES-256 content + filename encryption — with a modern Obsidian &amp; Orange UI.</em>
+  <strong>Fast, lightweight, multi-threaded Windows archive, encrypted container &amp; SFTP/FTPS manager written entirely in Rust.</strong><br>
+  <em>Archiving, extraction, the ZipCat Encryption System, and AES-256 content + filename encryption — with a modern Obsidian &amp; Orange UI.</em>
 </p>
 
 <p align="center">
-  <a href="https://github.com/housecatkai/zipcat/releases/latest"><strong>Download Latest Release (v1.4.0)</strong></a>
+  <a href="https://github.com/housecatkai/zipcat/releases/latest"><strong>Download Latest Release (v1.4.1)</strong></a>
 </p>
 
 ---
@@ -21,7 +21,7 @@
 - **Broad Format Support**: Read, extract, and create `.7z`, `.zip`, `.tar`, `.tar.gz`, `.tar.zst` (with `.tar.xz`, `.tar.bz2`, `.rar`, `.iso`, `.cab`, and `.wim` on the roadmap).
 - **Multi-Threaded Engine**: Powered by `rayon` and parallel codecs so compression, extraction, and verification saturate modern CPUs without freezing the UI.
 - **Content & Filename Encryption**: AES-256 encryption with **7z encrypted headers** (hiding filenames and folder structure without the passphrase), WinZip AES-256 for `.zip`, zeroized secret buffers, and automatic **ZipSlip** path-traversal protection.
-- **VeraCrypt `1.26+` Encrypted Containers & Drives**: Create, mount, re-key, and browse `.hc` / `.tc` containers and raw partitions across **all 15 official XTS single & cascaded cipher suites** (`AES`, `Serpent`, `Twofish`, `Camellia`, `Kuznyechik` + 2/3-way cascades) and **all 6 KDFs** (`Argon2id` + 5 `PBKDF2-HMAC` PRFs), with keyfiles, custom PIM, plausible-deniability **Hidden Volumes** + write guards, pure-Rust `exFAT` / `FAT32` / `NTFS`, **Zero-Driver In-App Vault Mode**, and real **Windows Drive Letters (`D:`–`Z:`)** via dynamically loaded WinFsp (`Ctrl+Shift+D` Emergency Dismount All).
+- **ZipCat Encryption System (Encrypted Containers & Drives)**: Create, mount, re-key, and browse `.hc` / `.tc` encrypted containers and raw partitions across **all 15 XTS single & cascaded cipher suites** (`AES`, `Serpent`, `Twofish`, `Camellia`, `Kuznyechik` + 2/3-way cascades) and **all 6 KDFs** (`Argon2id` + 5 `PBKDF2-HMAC` PRFs), with keyfiles, custom PIM, plausible-deniability **Hidden Volumes** + write guards, pure-Rust `exFAT` / `FAT32` / `NTFS`, **Zero-Driver In-App Vault Mode**, and real **Windows Drive Letters (`D:`–`Z:`)** via dynamically loaded WinFsp (`Ctrl+Shift+D` Emergency Dismount All).
 - **Obsidian & Orange UI**: Dark (default), True-Black OLED, and Light themes with native Windows `Segoe UI` typography, resizable dynamically adapting columns, collapsed-by-default rail, and zero accessed-file history logging.
 - **FTP / FTPS / SFTP / SSH Network & Dual-Pane Same-Server Mode**: Browse remote servers directly inside Dual-Pane Explorer via a **Windows File Explorer-style working address bar** (`sftp://`, `ssh://`, `ftps://`, `ftp://`, `%APPDATA%`, `C:\...`), mount the same server in both panes for **instant server-side Copy & Move** (zero local download/upload), and stream `Archive ↔ Remote` directly in RAM with clear warning icons on unencrypted `ftp://` connections.
 - **Encrypted Credentials Vault & Real-Time Multi-Threaded Transfer Manager**: Saved credentials encrypted via **Windows DPAPI (default)** or opt-in **Argon2id + AES-256-GCM Master Passphrase** (with strict zero-history privacy), plus a real-time **4-thread default (`1..=8`)** Download/Upload Manager showing per-worker lanes, throughput sparkline, segmented SFTP downloads, and `.zcpart` pause/resume.
@@ -63,7 +63,7 @@ zc net get sftp://deploy@10.0.0.5/var/backups/daily.7z .\downloads -t 4
 zc net put .\backup.7z -d ftps://nas.local/archives -t 4
 zc net server-op move sftp://deploy@10.0.0.5/incoming/data.7z /var/backups
 
-# VeraCrypt encrypted containers & drives
+# ZipCat Encryption System (encrypted containers & drives)
 zc vc bench
 zc vc create vault.hc --size-mib 256 --cipher serpent-twofish-aes --kdf argon2id --fs exfat --password "secret"
 zc vc put vault.hc .\sensitive-docs --password "secret"
@@ -81,7 +81,7 @@ zc update
 | Crate | Binary / Library | Purpose |
 |---|---|---|
 | `zipcat-core` | Library | Unified archive VFS, format codecs, multi-threaded engine, AES-256 encryption, ZipSlip guard, and hashing |
-| `zipcat-vc` | Library | Pure-Rust VeraCrypt `1.26+` XTS-128 crypto engine (15 cipher suites, Argon2id + 5 PBKDF2 PRFs, keyfiles, PIM, hidden volumes, FAT32/exFAT/NTFS) |
+| `zipcat-vc` | Library | Pure-Rust ZipCat Encryption System XTS-128 engine (15 cipher suites, Argon2id + 5 PBKDF2 PRFs, keyfiles, PIM, hidden volumes, `.hc`/`.tc` format, FAT32/exFAT/NTFS) |
 | `zipcat-net` | Library | Pure-Rust SFTP/SSH2 & FTP/FTPS drivers, DPAPI + Argon2id/AES-256-GCM Vault, server-side copy/move, and multi-threaded transfer engine |
 | `zipcat-sys` | Library | Audited Windows integration (DPAPI `CryptProtectData`, OpenSSH Agent pipe, Mark-of-the-Web `Zone.Identifier`, shell helpers) |
 | `zipcat-gui` | `zipcat.exe` | Native Rust desktop GUI (`eframe` / `egui` on `glow`) |

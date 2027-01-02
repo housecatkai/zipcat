@@ -45,33 +45,11 @@ pub fn render_modals_and_toast(ctx: &egui::Context, app: &mut ZipCatApp, p: &Pal
 }
 
 fn modal_frame(p: &Palette) -> egui::Frame {
-    egui::Frame::new()
-        .fill(p.window_bg)
-        .stroke(Stroke::new(1.0_f32, p.border_ctrl))
-        .corner_radius(theme::SURFACE_RADIUS)
-        .inner_margin(Margin::same(16))
-        .shadow(egui::Shadow {
-            offset: [0, 8],
-            blur: 24,
-            spread: 0,
-            color: Color32::from_black_alpha(120),
-        })
+    theme::modal_frame(p)
 }
 
-fn modal_header(ui: &mut Ui, title: &str, p: &Palette) -> bool {
-    let mut close = false;
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(title).size(15.5).strong().color(p.text_primary));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let btn = egui::Button::new(theme::icon_text(ui, icon::CLOSE, "✕", 11.5, p.text_weak))
-                .fill(Color32::TRANSPARENT)
-                .stroke(Stroke::NONE);
-            if ui.add(btn).clicked() {
-                close = true;
-            }
-        });
-    });
-    close
+fn modal_header(ui: &mut Ui, leading_icon: Option<(char, Color32)>, title: &str, p: &Palette) -> bool {
+    theme::modal_header(ui, leading_icon, title, p)
 }
 
 // ============================================================================
@@ -81,14 +59,17 @@ fn modal_header(ui: &mut Ui, title: &str, p: &Palette) -> bool {
 fn render_compress_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
     let mut start_compress = false;
     let max_threads = num_threads().max(1);
+    let modal_w = theme::modal_width(ctx, 510.0);
+    let label_w = (modal_w * 0.24).clamp(96.0, 122.0);
+    let field_w = (modal_w - label_w - 14.0).max(170.0);
 
     let modal = egui::Modal::new(Id::unique("compress_modal"))
         .frame(modal_frame(p))
         .show(ctx, |ui| {
-            ui.set_width(485.0);
+            ui.set_width(modal_w);
             ui.spacing_mut().item_spacing.y = 10.0;
 
-            if modal_header(ui, "Compress / Create Archive", p) {
+            if modal_header(ui, Some((icon::ARCHIVE, ACCENT)), "Compress / Create Archive", p) {
                 app.compress_modal.open = false;
             }
 
@@ -97,7 +78,7 @@ fn render_compress_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
                 .fill(p.faint_bg)
                 .stroke(Stroke::new(1.0_f32, p.border_surf))
                 .corner_radius(theme::CONTROL_RADIUS)
-                .inner_margin(Margin::symmetric(10, 6))
+                .inner_margin(Margin::symmetric(10, 7))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
@@ -129,164 +110,191 @@ fn render_compress_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
                     });
                 });
 
-            egui::Grid::new("compress_form_grid")
-                .num_columns(2)
-                .spacing([12.0, 9.0])
-                .min_col_width(115.0)
+            egui::ScrollArea::vertical()
+                .id_salt("compress_modal_scroll")
+                .max_height(theme::modal_max_body_height(ctx, 180.0))
                 .show(ui, |ui| {
-                    ui.label(RichText::new("Archive Name").color(p.text_secondary));
-                    ui.horizontal(|ui| {
-                        ui.add_sized(
-                            [275.0, 28.0],
-                            egui::TextEdit::singleline(&mut app.compress_modal.archive_name)
-                                .id(Id::unique("compress_archive_name_input")),
-                        );
-                        if ui.button("Folder…").clicked()
-                            && let Some(dir) = rfd::FileDialog::new()
-                                .set_directory(&app.compress_modal.dest_dir)
-                                .pick_folder()
-                        {
-                            app.compress_modal.dest_dir = dir;
-                        }
-                    });
-                    ui.end_row();
+                    ui.set_width(modal_w);
+                    ui.spacing_mut().item_spacing.y = 10.0;
 
-                    ui.label(RichText::new("Format").color(p.text_secondary));
-                    let prev_fmt = app.compress_modal.format;
-                    egui::ComboBox::from_id_salt("comp_format_combo")
-                        .width(345.0)
-                        .selected_text(app.compress_modal.format.display_name())
-                        .show_ui(ui, |ui| {
-                            for fmt in ArchiveFormat::ALL {
-                                ui.selectable_value(
-                                    &mut app.compress_modal.format,
-                                    fmt,
-                                    fmt.display_name(),
+                    egui::Grid::new("compress_form_grid")
+                        .num_columns(2)
+                        .spacing([12.0, 9.0])
+                        .min_col_width(label_w)
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("Archive Name").color(p.text_secondary));
+                            ui.horizontal(|ui| {
+                                let name_w = (field_w - 78.0).max(110.0);
+                                ui.add_sized(
+                                    [name_w, 28.0],
+                                    egui::TextEdit::singleline(
+                                        &mut app.compress_modal.archive_name,
+                                    )
+                                    .id(Id::unique("compress_archive_name_input")),
                                 );
+                                if ui.add_sized([72.0, 28.0], egui::Button::new("Folder…")).clicked()
+                                    && let Some(dir) = rfd::FileDialog::new()
+                                        .set_directory(&app.compress_modal.dest_dir)
+                                        .pick_folder()
+                                {
+                                    app.compress_modal.dest_dir = dir;
+                                }
+                            });
+                            ui.end_row();
+
+                            ui.label(RichText::new("Format").color(p.text_secondary));
+                            let prev_fmt = app.compress_modal.format;
+                            egui::ComboBox::from_id_salt("comp_format_combo")
+                                .width(field_w)
+                                .selected_text(app.compress_modal.format.display_name())
+                                .show_ui(ui, |ui| {
+                                    for fmt in ArchiveFormat::ALL {
+                                        ui.selectable_value(
+                                            &mut app.compress_modal.format,
+                                            fmt,
+                                            fmt.display_name(),
+                                        );
+                                    }
+                                });
+                            if app.compress_modal.format != prev_fmt {
+                                update_archive_extension(
+                                    &mut app.compress_modal.archive_name,
+                                    app.compress_modal.format,
+                                );
+                                app.compress_modal.encrypt_filenames =
+                                    app.compress_modal.format.supports_filename_encryption();
                             }
+                            ui.end_row();
+
+                            ui.label(RichText::new("Compression").color(p.text_secondary));
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().slider_width = (field_w - 78.0).max(95.0);
+                                ui.add(
+                                    egui::Slider::new(&mut app.compress_modal.level_idx, 0..=4)
+                                        .show_value(false),
+                                );
+                                let lvl = CompressionLevel::ALL
+                                    .get(app.compress_modal.level_idx)
+                                    .copied()
+                                    .unwrap_or_default();
+                                ui.label(RichText::new(lvl.label()).strong().color(p.text_primary));
+                            });
+                            ui.end_row();
+
+                            ui.label(RichText::new("CPU Threads").color(p.text_secondary));
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().slider_width = (field_w - 78.0).max(95.0);
+                                ui.add(
+                                    egui::Slider::new(
+                                        &mut app.compress_modal.threads,
+                                        1..=max_threads,
+                                    )
+                                    .show_value(false),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} threads",
+                                        app.compress_modal.threads
+                                    ))
+                                    .strong()
+                                    .color(p.text_primary),
+                                );
+                            });
+                            ui.end_row();
+
+                            ui.label(RichText::new("Split Volumes").color(p.text_secondary));
+                            let split_labels = [
+                                "Single file (no split)",
+                                "100 MiB parts (.001, .002…)",
+                                "700 MiB parts (CD)",
+                                "4 GiB parts (FAT32)",
+                            ];
+                            egui::ComboBox::from_id_salt("comp_split_combo")
+                                .width(field_w)
+                                .selected_text(split_labels[app.compress_modal.split_choice])
+                                .show_ui(ui, |ui| {
+                                    for (idx, lbl) in split_labels.iter().enumerate() {
+                                        ui.selectable_value(
+                                            &mut app.compress_modal.split_choice,
+                                            idx,
+                                            *lbl,
+                                        );
+                                    }
+                                });
+                            ui.end_row();
                         });
-                    if app.compress_modal.format != prev_fmt {
-                        update_archive_extension(
-                            &mut app.compress_modal.archive_name,
-                            app.compress_modal.format,
-                        );
-                        app.compress_modal.encrypt_filenames =
-                            app.compress_modal.format.supports_filename_encryption();
-                    }
-                    ui.end_row();
 
-                    ui.label(RichText::new("Compression").color(p.text_secondary));
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().slider_width = 265.0;
-                        ui.add(
-                            egui::Slider::new(&mut app.compress_modal.level_idx, 0..=4)
-                                .show_value(false),
-                        );
-                        let lvl = CompressionLevel::ALL
-                            .get(app.compress_modal.level_idx)
-                            .copied()
-                            .unwrap_or_default();
-                        ui.label(RichText::new(lvl.label()).strong().color(p.text_primary));
-                    });
-                    ui.end_row();
+                    // AES-256 Encryption Box
+                    let fmt = app.compress_modal.format;
+                    egui::Frame::new()
+                        .fill(p.faint_bg)
+                        .stroke(Stroke::new(1.0_f32, p.border_surf))
+                        .corner_radius(theme::SURFACE_RADIUS)
+                        .inner_margin(Margin::symmetric(12, 10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.y = 7.0;
 
-                    ui.label(RichText::new("CPU Threads").color(p.text_secondary));
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().slider_width = 265.0;
-                        ui.add(
-                            egui::Slider::new(&mut app.compress_modal.threads, 1..=max_threads)
-                                .show_value(false),
-                        );
-                        ui.label(
-                            RichText::new(format!("{} threads", app.compress_modal.threads))
-                                .strong()
-                                .color(p.text_primary),
-                        );
-                    });
-                    ui.end_row();
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("AES-256 Encryption")
+                                        .size(12.5)
+                                        .strong()
+                                        .color(p.text_primary),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let (hint, col) = if fmt.supports_filename_encryption() {
+                                        ("Content + filenames", GREEN)
+                                    } else if fmt.supports_encryption() {
+                                        ("File data only (use .7z for names)", WARN)
+                                    } else {
+                                        ("Switch to .7z or .zip", WARN)
+                                    };
+                                    ui.label(RichText::new(hint).size(11.0).color(col));
+                                });
+                            });
 
-                    ui.label(RichText::new("Split Volumes").color(p.text_secondary));
-                    let split_labels = [
-                        "Single file (no split)",
-                        "100 MiB parts (.001, .002…)",
-                        "700 MiB parts (CD)",
-                        "4 GiB parts (FAT32)",
-                    ];
-                    egui::ComboBox::from_id_salt("comp_split_combo")
-                        .width(345.0)
-                        .selected_text(split_labels[app.compress_modal.split_choice])
-                        .show_ui(ui, |ui| {
-                            for (idx, lbl) in split_labels.iter().enumerate() {
-                                ui.selectable_value(&mut app.compress_modal.split_choice, idx, *lbl);
-                            }
-                        });
-                    ui.end_row();
-                });
+                            ui.add_enabled_ui(fmt.supports_encryption(), |ui| {
+                                ui.horizontal(|ui| {
+                                    let pw_w = (ui.available_width() - 62.0).max(120.0);
+                                    let pw_edit = ui.add_sized(
+                                        [pw_w, 28.0],
+                                        egui::TextEdit::singleline(
+                                            &mut app.compress_modal.password,
+                                        )
+                                        .id(Id::unique("compress_pw_input"))
+                                        .password(!app.compress_modal.show_password)
+                                        .hint_text(
+                                            "Passphrase (optional — leave blank for unencrypted)…",
+                                        ),
+                                    );
+                                    if app.compress_modal.focus_password {
+                                        pw_edit.request_focus();
+                                        app.compress_modal.focus_password = false;
+                                    }
+                                    let toggle_lbl = if app.compress_modal.show_password {
+                                        "Hide"
+                                    } else {
+                                        "Show"
+                                    };
+                                    if ui
+                                        .add_sized([54.0, 28.0], egui::Button::new(toggle_lbl))
+                                        .clicked()
+                                    {
+                                        app.compress_modal.show_password =
+                                            !app.compress_modal.show_password;
+                                    }
+                                });
 
-            // AES-256 Encryption Box matching `.enc-box` in `mockup/zipcat-mockup.html`
-            let fmt = app.compress_modal.format;
-            egui::Frame::new()
-                .fill(p.faint_bg)
-                .stroke(Stroke::new(1.0_f32, p.border_surf))
-                .corner_radius(theme::SURFACE_RADIUS)
-                .inner_margin(Margin::symmetric(12, 10))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 7.0;
-
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("AES-256 Encryption")
-                                .size(12.5)
-                                .strong()
-                                .color(p.text_primary),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let (hint, col) = if fmt.supports_filename_encryption() {
-                                ("Supports encrypted content + filenames", GREEN)
-                            } else if fmt.supports_encryption() {
-                                ("ZIP encrypts file data only (use .7z for filenames)", WARN)
-                            } else {
-                                ("Switch to .7z or .zip to enable AES-256", WARN)
-                            };
-                            ui.label(RichText::new(hint).size(11.0).color(col));
-                        });
-                    });
-
-                    ui.add_enabled_ui(fmt.supports_encryption(), |ui| {
-                        ui.horizontal(|ui| {
-                            let pw_edit = ui.add_sized(
-                                [ui.available_width() - 62.0, 28.0],
-                                egui::TextEdit::singleline(&mut app.compress_modal.password)
-                                    .id(Id::unique("compress_pw_input"))
-                                    .password(!app.compress_modal.show_password)
-                                    .hint_text(
-                                        "Passphrase (optional — leave blank for unencrypted)…",
+                                ui.add_enabled(
+                                    fmt.supports_filename_encryption(),
+                                    egui::Checkbox::new(
+                                        &mut app.compress_modal.encrypt_filenames,
+                                        "Encrypt file names (headers) — hides file list without password",
                                     ),
-                            );
-                            if app.compress_modal.focus_password {
-                                pw_edit.request_focus();
-                                app.compress_modal.focus_password = false;
-                            }
-                            let toggle_lbl = if app.compress_modal.show_password {
-                                "Hide"
-                            } else {
-                                "Show"
-                            };
-                            if ui.button(toggle_lbl).clicked() {
-                                app.compress_modal.show_password =
-                                    !app.compress_modal.show_password;
-                            }
+                                );
+                            });
                         });
-
-                        ui.add_enabled(
-                            fmt.supports_filename_encryption(),
-                            egui::Checkbox::new(
-                                &mut app.compress_modal.encrypt_filenames,
-                                "Encrypt file names (headers) — hides file list without password",
-                            ),
-                        );
-                    });
                 });
 
             ui.separator();
@@ -329,30 +337,34 @@ fn update_archive_extension(name: &mut String, fmt: ArchiveFormat) {
 
 fn render_extract_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
     let mut start_extract = false;
+    let modal_w = theme::modal_width(ctx, 500.0);
+    let label_w = (modal_w * 0.22).clamp(92.0, 114.0);
+    let field_w = (modal_w - label_w - 14.0).max(170.0);
 
     let modal = egui::Modal::new(Id::unique("extract_modal"))
         .frame(modal_frame(p))
         .show(ctx, |ui| {
-            ui.set_width(485.0);
+            ui.set_width(modal_w);
             ui.spacing_mut().item_spacing.y = 10.0;
 
-            if modal_header(ui, "Extract Archive", p) {
+            if modal_header(ui, Some((icon::EXTRACT, ACCENT)), "Extract Archive", p) {
                 app.extract_modal.open = false;
             }
 
             egui::Grid::new("extract_form_grid")
                 .num_columns(2)
                 .spacing([12.0, 9.0])
-                .min_col_width(105.0)
+                .min_col_width(label_w)
                 .show(ui, |ui| {
                     ui.label(RichText::new("Destination").color(p.text_secondary));
                     ui.horizontal(|ui| {
+                        let dest_w = (field_w - 78.0).max(110.0);
                         ui.add_sized(
-                            [280.0, 28.0],
+                            [dest_w, 28.0],
                             egui::TextEdit::singleline(&mut app.extract_modal.dest_dir)
                                 .id(Id::unique("extract_dest_dir_input")),
                         );
-                        if ui.button("Browse…").clicked()
+                        if ui.add_sized([72.0, 28.0], egui::Button::new("Browse…")).clicked()
                             && let Some(dir) = rfd::FileDialog::new().pick_folder()
                         {
                             app.extract_modal.dest_dir = dir.display().to_string();
@@ -362,7 +374,7 @@ fn render_extract_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
 
                     ui.label(RichText::new("Overwrite").color(p.text_secondary));
                     egui::ComboBox::from_id_salt("ext_overwrite_combo")
-                        .width(355.0)
+                        .width(field_w)
                         .selected_text(app.extract_modal.overwrite.label())
                         .show_ui(ui, |ui| {
                             for mode in OverwriteMode::ALL {
@@ -377,7 +389,7 @@ fn render_extract_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
 
                     ui.label(RichText::new("Passphrase").color(p.text_secondary));
                     ui.add_sized(
-                        [355.0, 28.0],
+                        [field_w, 28.0],
                         egui::TextEdit::singleline(&mut app.extract_modal.password)
                             .id(Id::unique("extract_pw_input"))
                             .password(true)
@@ -439,14 +451,17 @@ fn render_extract_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
 
 fn render_encrypt_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
     let mut apply_clicked = false;
+    let modal_w = theme::modal_width(ctx, 490.0);
+    let label_w = (modal_w * 0.25).clamp(100.0, 122.0);
+    let field_w = (modal_w - label_w - 14.0).max(170.0);
 
     let modal = egui::Modal::new(Id::unique("encrypt_modal"))
         .frame(modal_frame(p))
         .show(ctx, |ui| {
-            ui.set_width(465.0);
+            ui.set_width(modal_w);
             ui.spacing_mut().item_spacing.y = 10.0;
 
-            if modal_header(ui, "Archive Encryption Settings", p) {
+            if modal_header(ui, Some((icon::LOCK, theme::PURPLE)), "Archive Encryption Settings", p) {
                 app.encrypt_modal.open = false;
             }
 
@@ -456,11 +471,12 @@ fn render_encrypt_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                 .corner_radius(theme::SURFACE_RADIUS)
                 .inner_margin(Margin::symmetric(12, 9))
                 .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     ui.label(
                         RichText::new(
                             "Protect both file data and directory filenames with AES-256. Without the passphrase, even the list of files inside this archive cannot be read.",
                         )
-                        .size(12.2)
+                        .size(12.0)
                         .color(p.text_secondary),
                     );
                 });
@@ -468,7 +484,7 @@ fn render_encrypt_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
             egui::Grid::new("encrypt_form_grid")
                 .num_columns(2)
                 .spacing([12.0, 9.0])
-                .min_col_width(115.0)
+                .min_col_width(label_w)
                 .show(ui, |ui| {
                     ui.label(RichText::new("Cipher").color(p.text_secondary));
                     let cipher_lbl = if app.encrypt_modal.use_7z_format {
@@ -477,7 +493,7 @@ fn render_encrypt_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
                         "WinZip AES-256 (ZIP Compatible)"
                     };
                     egui::ComboBox::from_id_salt("enc_cipher_combo")
-                        .width(315.0)
+                        .width(field_w)
                         .selected_text(cipher_lbl)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(
@@ -495,7 +511,7 @@ fn render_encrypt_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
 
                     ui.label(RichText::new("New Passphrase").color(p.text_secondary));
                     ui.add_sized(
-                        [315.0, 28.0],
+                        [field_w, 28.0],
                         egui::TextEdit::singleline(&mut app.encrypt_modal.new_password)
                             .id(Id::unique("encrypt_new_pw_input"))
                             .password(true)
@@ -505,7 +521,7 @@ fn render_encrypt_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
 
                     ui.label(RichText::new("Confirm").color(p.text_secondary));
                     ui.add_sized(
-                        [315.0, 28.0],
+                        [field_w, 28.0],
                         egui::TextEdit::singleline(&mut app.encrypt_modal.confirm_password)
                             .id(Id::unique("encrypt_confirm_pw_input"))
                             .password(true)
@@ -556,6 +572,7 @@ fn render_encrypt_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
 fn render_unlock_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
     let mut submit = false;
     let mut cancel = false;
+    let modal_w = theme::modal_width(ctx, 430.0);
 
     let modal = egui::Modal::new(Id::unique("unlock_modal"))
         .frame(modal_frame(p))
@@ -563,10 +580,10 @@ fn render_unlock_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
             let Some(state) = &mut app.unlock_modal else {
                 return;
             };
-            ui.set_width(410.0);
+            ui.set_width(modal_w);
             ui.spacing_mut().item_spacing.y = 10.0;
 
-            if modal_header(ui, "Unlock Encrypted Archive", p) {
+            if modal_header(ui, Some((icon::UNLOCK, theme::PURPLE)), "Unlock Encrypted Archive", p) {
                 cancel = true;
             }
 
@@ -657,14 +674,15 @@ fn render_unlock_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
 fn render_settings_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
     let max_threads = num_threads().max(1);
     let mut check_updates = false;
+    let modal_w = theme::modal_width(ctx, 510.0);
 
     let modal = egui::Modal::new(Id::unique("settings_modal"))
         .frame(modal_frame(p))
         .show(ctx, |ui| {
-            ui.set_width(470.0);
+            ui.set_width(modal_w);
             ui.spacing_mut().item_spacing.y = 10.0;
 
-            if modal_header(ui, "ZipCat Settings", p) {
+            if modal_header(ui, Some((icon::SETTINGS, ACCENT)), "ZipCat Settings", p) {
                 app.settings_open = false;
             }
 
