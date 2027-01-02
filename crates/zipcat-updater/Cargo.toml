@@ -1,0 +1,27 @@
+[package]
+name = "zipcat-updater"
+description = "Branded borderless dedicated updater for ZipCat"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "zipcat-updater"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+eframe = { workspace = true, features = ["default_fonts", "glow"] }
+raw-window-handle.workspace = true
+sha2.workspace = true
+zipcat-core.workspace = true
+zipcat-sys.workspace = true
+
+[build-dependencies]
+winresource.workspace = true
+
+[lints]
+workspace = true

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/housecatkai/zipcat/releases/latest"><strong>Download Latest Release (v2.0.1)</strong></a>
+  <a href="https://github.com/housecatkai/zipcat/releases/latest"><strong>Download Latest Release (v2.1.0)</strong></a>
 </p>
 
 ---
@@ -31,7 +31,7 @@
 - **FTP / FTPS / SFTP / SSH Network & Dual-Pane Same-Server Mode**: Browse remote servers directly inside Dual-Pane Explorer via a **Windows File Explorer-style working address bar** (`sftp://`, `ssh://`, `ftps://`, `ftp://`, `%APPDATA%`, `C:\...`), mount the same server in both panes for **instant server-side Copy & Move** (zero local download/upload), and stream `Archive ↔ Remote` directly in RAM with clear warning icons on unencrypted `ftp://` connections.
 - **Encrypted Credentials Vault & Real-Time Multi-Threaded Transfer Manager**: Saved credentials encrypted via **Windows DPAPI (default)** or opt-in **Argon2id + AES-256-GCM Master Passphrase** (with strict zero-history privacy), plus a real-time **4-thread default (`1..=8`)** Download/Upload Manager showing per-worker lanes, throughput sparkline, segmented SFTP downloads, and `.zcpart` pause/resume.
 - **Windows Explorer Context Menu & Custom Filetype Icons**: Native Rust COM shell extension (`zipcat_shell.dll`) adding **Extract**, **Add / Compress**, **Encrypt (AES-256)**, and **Test Integrity** right inside Windows Explorer, plus one-click Default App association with a bespoke **Zipped Folder** archive filetype icon.
-- **Silent Auto-Updater**: Automatically checks GitHub Releases on launch, verifies SHA-256 checksums, and upgrades seamlessly (supporting both MSI and Portable ZIP installations).
+- **Dedicated Branded Auto-Updater (`zipcat-updater.exe`)**: Automatically checks GitHub Releases on launch and every 4 hours in the background, verifies SHA-256 checksums under an anti-TOCTOU file lock, ensures ZipCat (including System Tray persistence) closes cleanly before executing `msiexec /qn /norestart` silently (or updating Portable ZIP binaries), and relaunches ZipCat de-elevated in a Housecat Obsidian & Orange borderless progress card.
 
 ---
 
@@ -39,8 +39,8 @@
 
 Pre-built Windows x64 releases are published on [GitHub Releases](https://github.com/housecatkai/zipcat/releases):
 
-- **MSI Installer**: `ZipCat-<version>-x64.msi` — installs `zipcat.exe` and `zc.exe` to `Program Files\ZipCat`, adds `zc` to `PATH`, and creates a Start Menu shortcut.
-- **Portable ZIP**: `zipcat-x86_64-pc-windows-msvc.zip` — extract anywhere and run `zipcat.exe` or `zc.exe` with zero installation.
+- **MSI Installer**: `ZipCat-<version>-x64.msi` — installs `zipcat.exe`, `zipcat-updater.exe`, `zc.exe`, and `zipcat_shell.dll` to `Program Files\ZipCat`, adds `zc` to `PATH`, and creates a Start Menu shortcut.
+- **Portable ZIP**: `zipcat-<version>-x86_64-pc-windows-msvc.zip` — extract anywhere and run `zipcat.exe` or `zc.exe` with zero installation.
 
 ---
 

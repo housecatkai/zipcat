@@ -17,6 +17,8 @@
     <Property Id="ARPPRODUCTICON" Value="ZipCat.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/housecatkai/zipcat" />
     <Property Id="ARPHELPLINK" Value="https://github.com/housecatkai/zipcat/issues" />
+    <Property Id="ZIPCAT_FROM_UPDATER" Secure="yes" />
+    <Property Id="RELAUNCH_APP" Secure="yes" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="ZipCat">
@@ -94,6 +96,15 @@
                          Value="ZipCat Shell Extension" />
         </Component>
 
+        <Component Id="UpdaterExe" Guid="4A7D91E2-3C8B-45F0-A914-6E2B8C5D1F37">
+          <File Id="ZipCatUpdaterExe" Source="$(BinDir)\zipcat-updater.exe" KeyPath="yes" />
+          <RegistryValue Root="HKLM"
+                         Key="Software\Housecat\ZipCat"
+                         Name="InstallDir"
+                         Type="string"
+                         Value="[INSTALLFOLDER]" />
+        </Component>
+
         <Component Id="CliExe">
           <File Id="ZcExe" Source="$(BinDir)\zc.exe" KeyPath="yes" />
           <Environment Id="AddToPath"
@@ -139,8 +150,27 @@
       </Directory>
     </StandardDirectory>
 
+    <!-- Post-install verification & relaunch handoff: if the primary staged
+         zipcat-updater.exe window is active, this exits immediately as a no-op;
+         if msiexec ran standalone with RELAUNCH_APP=1 (such as upgrading from an
+         older version without zipcat-updater.exe), the newly installed updater
+         relaunches ZipCat in the desktop session and displays completion cleanly. -->
+    <CustomAction Id="PostInstallUpdaterRelaunch"
+                  FileRef="ZipCatUpdaterExe"
+                  ExeCommand="--post-install --version $(Version)"
+                  Execute="immediate"
+                  Impersonate="yes"
+                  Return="asyncNoWait" />
+
+    <InstallExecuteSequence>
+      <Custom Action="PostInstallUpdaterRelaunch"
+              After="InstallFinalize"
+              Condition="(ZIPCAT_FROM_UPDATER OR RELAUNCH_APP=1) AND NOT (REMOVE~=&quot;ALL&quot;)" />
+    </InstallExecuteSequence>
+
     <Feature Id="MainFeature" Title="ZipCat" Level="1">
       <ComponentRef Id="GuiExe" />
+      <ComponentRef Id="UpdaterExe" />
       <ComponentRef Id="ShellExtDll" />
       <ComponentRef Id="CliExe" />
       <ComponentRef Id="ReadmeDoc" />

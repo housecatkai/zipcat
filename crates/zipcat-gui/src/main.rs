@@ -121,6 +121,11 @@ fn main() -> eframe::Result {
                 return Ok(());
             }
         }
+        LaunchRequest::Background => {
+            if !zipcat_sys::live_process_pids("zipcat.exe").is_empty() {
+                return Ok(());
+            }
+        }
         LaunchRequest::Normal(Some(path)) => {
             let msg = format!("__OPEN_PATH__:{}", path.display());
             if zipcat_sys::try_forward_to_running_instance(&msg) {
@@ -129,12 +134,14 @@ fn main() -> eframe::Result {
         }
         LaunchRequest::ShellAction { .. } => {}
     }
+    let start_in_background = matches!(launch, LaunchRequest::Background);
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         persistence_path: persistence_path(),
         viewport: egui::ViewportBuilder::default()
             .with_title(format!("ZipCat v{}", env!("CARGO_PKG_VERSION")))
             .with_decorations(false)
+            .with_visible(!start_in_background)
             .with_inner_size(DEFAULT_WINDOW_SIZE)
             .with_min_inner_size(MIN_WINDOW_SIZE)
             .with_icon(std::sync::Arc::new(egui::IconData {
@@ -152,6 +159,9 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             theme::install_windows_fonts(&cc.egui_ctx);
             let mut app = ZipCatApp::new(launch);
+            if let Ok(mut guard) = app.ipc_wake_ctx.lock() {
+                *guard = Some(cc.egui_ctx.clone());
+            }
             let ctx_wake = cc.egui_ctx.clone();
             app.tray.set_wake_callback(move || {
                 ctx_wake.request_repaint();
@@ -160,6 +170,9 @@ fn main() -> eframe::Result {
                 app.hwnd = raw;
                 app.hwnd_subclassed = true;
                 app.tray.set_main_hwnd(raw);
+                if start_in_background {
+                    zipcat_sys::hide_window_to_tray(raw);
+                }
             }
             app.prefs.theme.apply(&cc.egui_ctx);
             Ok(Box::new(app))

@@ -23,8 +23,7 @@ use zipcat_core::fs_nav::{
 };
 use zipcat_core::jobs::ProgressTracker;
 use zipcat_core::updater::{
-    UpdateEvent, check_for_update, detect_install_mode, download_and_verify, launch_installer,
-    spawn_auto_update,
+    UpdateEvent, launch_dedicated_updater, spawn_auto_update,
 };
 use zipcat_core::vfs::{ArchiveTree, VirtualItem, normalize_archive_path};
 use zipcat_core::{ArchiveFormat, ArchiveSummary, CompressionLevel, OverwriteMode, ZipCatError};
@@ -168,10 +167,11 @@ impl UserPreferences {
     }
 }
 
-/// Command-line launch request (normal startup, Explorer context menu, or `magnet:` / URL / `.torrent` handoff).
+/// Command-line launch request (normal startup, background tray startup, Explorer context menu, or `magnet:` / URL / `.torrent` handoff).
 #[derive(Debug, Clone)]
 pub enum LaunchRequest {
     Normal(Option<PathBuf>),
+    Background,
     ShellAction { verb: String, paths: Vec<PathBuf> },
     DownloadTarget(String),
 }
@@ -185,10 +185,14 @@ pub fn parse_launch_args() -> LaunchRequest {
     let mut verb: Option<String> = None;
     let mut listfile: Option<PathBuf> = None;
     let mut direct_paths: Vec<PathBuf> = Vec::new();
+    let mut background = false;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--background" | "--minimized" => {
+                background = true;
+            }
             "--shell-action" => {
                 if let Some(v) = args.get(i + 1) {
                     verb = Some(v.clone());
@@ -235,6 +239,8 @@ pub fn parse_launch_args() -> LaunchRequest {
         } else {
             LaunchRequest::Normal(Some(first))
         }
+    } else if background {
+        LaunchRequest::Background
     } else {
         LaunchRequest::Normal(None)
     }
@@ -1692,6 +1698,9 @@ pub struct ZipCatApp {
 
     pub update_rx: Option<Receiver<UpdateEvent>>,
     pub update_banner: Option<String>,
+    pub manual_update_requested: bool,
+    pub next_auto_update_check: Instant,
+    pub ipc_wake_ctx: Arc<std::sync::Mutex<Option<eframe::egui::Context>>>,
 }
 
 impl ZipCatApp {
@@ -1734,9 +1743,19 @@ impl ZipCatApp {
         );
 
         let (ipc_tx, ipc_rx) = mpsc::channel::<String>();
+        let ipc_wake_ctx: Arc<std::sync::Mutex<Option<eframe::egui::Context>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let ipc_wake_bg = Arc::clone(&ipc_wake_ctx);
         zipcat_sys::spawn_ipc_listener(move |payload| {
             let _ = ipc_tx.send(payload);
+            if let Ok(guard) = ipc_wake_bg.lock()
+                && let Some(ref c) = *guard
+            {
+                c.request_repaint();
+            }
         });
+
+        let start_hidden = matches!(launch, LaunchRequest::Background);
 
         let mut app = Self {
             prefs,
@@ -1770,7 +1789,7 @@ impl ZipCatApp {
             ipc_rx,
             tray,
             tray_rx,
-            hidden_to_tray: false,
+            hidden_to_tray: start_hidden,
             compress_modal: CompressModalState::default(),
             extract_modal: ExtractModalState::default(),
             encrypt_modal: EncryptModalState::default(),
@@ -1783,13 +1802,16 @@ impl ZipCatApp {
             suppress_self_drop_until: None,
             update_rx: Some(spawn_auto_update(env!("CARGO_PKG_VERSION"))),
             update_banner: None,
+            manual_update_requested: false,
+            next_auto_update_check: Instant::now() + Duration::from_secs(4 * 3600),
+            ipc_wake_ctx,
         };
 
         match launch {
             LaunchRequest::Normal(Some(path)) => {
                 app.open_initial_path(path);
             }
-            LaunchRequest::Normal(None) => {}
+            LaunchRequest::Normal(None) | LaunchRequest::Background => {}
             LaunchRequest::ShellAction { verb, paths } => {
                 app.handle_shell_invocation(&verb, paths);
             }
@@ -3955,30 +3977,24 @@ impl ZipCatApp {
     }
 
     pub fn trigger_manual_update_check(&mut self) {
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(UpdateEvent::Checking);
-            let mode = detect_install_mode();
-            match check_for_update(env!("CARGO_PKG_VERSION"), mode) {
-                Ok(None) => {
-                    let _ = tx.send(UpdateEvent::UpToDate);
-                }
-                Ok(Some(rel)) => {
-                    let v = rel.tag.clone();
-                    let _ = tx.send(UpdateEvent::Downloading { version: v.clone() });
-                    if let Ok(pkg) = download_and_verify(&rel)
-                        && launch_installer(&pkg, rel.mode).is_ok()
-                    {
-                        let _ = tx.send(UpdateEvent::Installing { version: v });
-                    }
-                }
-                Err(e) => {
-                    let _ = tx.send(UpdateEvent::Failed(e.to_string()));
-                }
-            }
-        });
-        self.update_rx = Some(rx);
+        if self.update_rx.is_some() {
+            self.show_toast("Update check already in progress…");
+            return;
+        }
+        self.manual_update_requested = true;
+        self.next_auto_update_check = Instant::now() + Duration::from_secs(4 * 3600);
+        self.update_rx = Some(spawn_auto_update(env!("CARGO_PKG_VERSION")));
         self.show_toast("Checking GitHub Releases for updates…");
+    }
+
+    /// Exit ZipCat completely (bypassing `close_to_tray` background persistence, removing the
+    /// System Tray icon, and dismounting active vaults) so `zipcat-updater.exe` / `msiexec.exe`
+    /// can replace all binaries cleanly with zero locked files.
+    pub fn request_clean_exit_for_update(&mut self, ctx: &eframe::egui::Context) {
+        self.tray.mark_quit_requested();
+        self.tray.shutdown();
+        self.vc.dismount_all();
+        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
     }
 
     pub fn poll_background_tasks(&mut self, ctx: &eframe::egui::Context) {
@@ -4009,8 +4025,12 @@ impl ZipCatApp {
             ctx.request_repaint();
         }
 
-        // 0b. Poll single-instance Named Pipe IPC for `magnet:?` links, URLs, `.torrent` files, or tray wakeup
+        // 0b. Poll single-instance Named Pipe IPC for `magnet:?` links, URLs, `.torrent` files, tray wakeup, or updater shutdown
         while let Ok(payload) = self.ipc_rx.try_recv() {
+            if payload == "__QUIT_FOR_UPDATE__" {
+                self.request_clean_exit_for_update(ctx);
+                return;
+            }
             self.restore_from_system_tray(ctx);
             if payload == "__SHOW__" {
                 // Already restored window to foreground
@@ -4358,27 +4378,74 @@ impl ZipCatApp {
             ctx.request_repaint();
         }
 
+        // Periodic automatic background update check (every 4 hours while running / in System Tray)
+        if self.update_rx.is_none() && Instant::now() >= self.next_auto_update_check {
+            self.next_auto_update_check = Instant::now() + Duration::from_secs(4 * 3600);
+            self.manual_update_requested = false;
+            self.update_rx = Some(spawn_auto_update(env!("CARGO_PKG_VERSION")));
+        }
+
         if let Some(rx) = &self.update_rx {
+            ctx.request_repaint_after(Duration::from_millis(250));
             let mut done = false;
+            let mut ready_pkg = None;
+            let mut up_to_date = false;
+            let mut fail_err = None;
             while let Ok(ev) = rx.try_recv() {
                 match ev {
                     UpdateEvent::Checking => {}
-                    UpdateEvent::UpToDate | UpdateEvent::Failed(_) => {
+                    UpdateEvent::UpToDate => {
+                        up_to_date = true;
+                        done = true;
+                    }
+                    UpdateEvent::Failed(err) => {
+                        fail_err = Some(err);
                         done = true;
                     }
                     UpdateEvent::Downloading { version } => {
                         self.update_banner = Some(format!("Downloading ZipCat {version}…"));
                         ctx.request_repaint();
                     }
+                    UpdateEvent::ReadyToInstall(pkg) => {
+                        ready_pkg = Some(pkg);
+                        done = true;
+                    }
                     UpdateEvent::Installing { version } => {
                         self.update_banner = Some(format!("Installing ZipCat {version}…"));
                         done = true;
-                        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
                     }
                 }
             }
             if done {
+                let was_manual = self.manual_update_requested;
+                self.manual_update_requested = false;
                 self.update_rx = None;
+
+                if let Some(pkg) = ready_pkg {
+                    let ver = pkg.version_tag.clone();
+                    self.update_banner = Some(format!("Installing ZipCat {ver}…"));
+                    match launch_dedicated_updater(&pkg, self.hidden_to_tray) {
+                        Ok(()) => {
+                            self.request_clean_exit_for_update(ctx);
+                            return;
+                        }
+                        Err(e) => {
+                            self.update_banner = None;
+                            if was_manual {
+                                self.show_toast(format!("Update cancelled or failed: {e}"));
+                            }
+                        }
+                    }
+                } else if up_to_date && was_manual {
+                    self.show_toast(format!(
+                        "ZipCat v{} is already up to date",
+                        env!("CARGO_PKG_VERSION")
+                    ));
+                } else if let Some(err) = fail_err
+                    && was_manual
+                {
+                    self.show_toast(format!("Update check failed: {err}"));
+                }
             }
         }
 

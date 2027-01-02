@@ -8,7 +8,7 @@ use zipcat_core::archive::{
 };
 use zipcat_core::crypto::{EncryptOptions, Passphrase, hash_file};
 use zipcat_core::updater::{
-    check_for_update, detect_install_mode, download_and_verify, launch_installer,
+    check_for_update, detect_install_mode, download_and_verify_package, launch_dedicated_updater,
 };
 use zipcat_core::{ArchiveFormat, CompressionLevel};
 use zipcat_core::fs_nav::format_bytes;
@@ -574,9 +574,9 @@ fn main() -> Result<()> {
                     println!("Update available: {} ({})", rel.tag, rel.asset_name);
                     if !check_only {
                         println!("Downloading and verifying SHA-256…");
-                        let pkg = download_and_verify(&rel)?;
-                        println!("Verified. Launching installer…");
-                        launch_installer(&pkg, rel.mode)?;
+                        let pkg = download_and_verify_package(&rel)?;
+                        println!("Verified. Launching dedicated ZipCat Updater…");
+                        launch_dedicated_updater(&pkg, false)?;
                     }
                 }
             }

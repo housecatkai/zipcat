@@ -2,6 +2,15 @@
 
 All notable changes to **ZipCat** will be documented in this file.
 
+## [2.1.0]
+
+### Added
+- **Dedicated Branded Updater (`crates/zipcat-updater` -> `zipcat-updater.exe`)**:
+  - Borderless, draggable `460 × 175` Obsidian & Housecat Orange updater window designed consistently with **TaskCat (`Housecat TaskMan`)** using ZipCat's zipped-folder cat logo, version pill badge, animated shimmer progress bar, Windows 11 DWM rounded corners, and `"Built by your favorite Housecat"` footer.
+  - **Automatic Launch, Periodic Tray & Standalone Update Checks**: Checks GitHub Releases automatically on launch, every 4 hours while running in the System Tray, on-demand from **Settings → Check for Updates** or `zc update`, and when `zipcat-updater.exe` is run directly.
+  - **Anti-TOCTOU SHA-256 Lock & Guaranteed Pre-MSI Application Closure**: Holds a write-denying `FILE_SHARE_READ` lock on the `.msi` across SHA-256 verification and installation, and signals + verifies via Named Pipe IPC (`__QUIT_FOR_UPDATE__`), `WM_CLOSE`, and Win32 Toolhelp32 process checks that `zipcat.exe` (including background System Tray persistence) has completely closed before `msiexec.exe` is triggered.
+  - **Silent MSI Execution & Verified De-Elevated Relaunch**: Runs `<System32>\msiexec.exe /i <msi> /qn /norestart ZIPCAT_FROM_UPDATER=1` silently (`CREATE_NO_WINDOW`), resolves the updated `zipcat.exe` from `HKLM\Software\Housecat\ZipCat\InstallDir`, relaunches ZipCat de-elevated as the interactive desktop user (preserving `--background` System Tray state when applicable), actively confirms the respawned process stays alive, and also supports Portable ZIP updates + WiX `InstallFinalize` post-install relaunch handoff.
+
 ## [2.0.1]
 
 ### Fixed

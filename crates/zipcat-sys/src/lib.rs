@@ -9,6 +9,7 @@ use std::path::Path;
 pub mod drag_out;
 pub mod magnet_ipc;
 pub mod tray;
+pub mod updater_os;
 pub mod vpn;
 pub mod winfsp_dyn;
 pub use drag_out::{
@@ -22,6 +23,13 @@ pub use magnet_ipc::{
 };
 pub use tray::{
     SystemTrayController, TrayEvent, hide_window_to_tray, restore_window_from_tray,
+};
+pub use updater_os::{
+    UpdaterInstanceLock, acquire_updater_mutex, apply_dwm_rounded_frame,
+    has_active_other_foreground_app, is_current_process_elevated, launch_as_desktop_user,
+    live_process_pids, open_read_locked, place_window_behind_foreground,
+    request_close_process_windows, shell_launch, system_directory, verified_msi_install_dir,
+    wait_or_terminate_pid,
 };
 pub use vpn::{
     NetworkInterfaceInfo, VpnProtectionState, VpnStatusReport, classify_is_vpn_adapter,
