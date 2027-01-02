@@ -222,6 +222,7 @@ impl eframe::App for ZipCatApp {
             let mut new_arch = false;
             let mut open_remote = false;
             let mut open_vc = false;
+            let mut select_all = false;
             let mut del_sel = false;
 
             ctx.input_mut(|i| {
@@ -248,6 +249,9 @@ impl eframe::App for ZipCatApp {
                 }
                 if i.consume_key(egui::Modifiers::COMMAND, egui::Key::M) {
                     open_vc = true;
+                }
+                if i.consume_key(egui::Modifiers::COMMAND, egui::Key::A) {
+                    select_all = true;
                 }
                 if i.consume_key(egui::Modifiers::NONE, egui::Key::Delete) {
                     del_sel = true;
@@ -280,6 +284,9 @@ impl eframe::App for ZipCatApp {
             }
             if open_vc {
                 self.open_vc_manager(vc_modals_ui::VcModalTab::Mount, None, is_sec);
+            }
+            if select_all {
+                self.select_all_in_active_pane();
             }
             if del_sel {
                 self.delete_selected_in_active_pane();

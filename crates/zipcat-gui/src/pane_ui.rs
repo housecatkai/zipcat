@@ -140,11 +140,13 @@ pub fn render_workspace(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
 
                 let mut left_actions = Vec::new();
                 let mut right_actions = Vec::new();
+                let mut left_rect = Rect::NOTHING;
+                let mut right_rect = Rect::NOTHING;
 
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
 
-                    ui.allocate_ui_with_layout(
+                    let left_resp = ui.allocate_ui_with_layout(
                         Vec2::new(left_w, avail_h),
                         Layout::top_down(Align::Min),
                         |ui| {
@@ -163,8 +165,9 @@ pub fn render_workspace(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
                             );
                         },
                     );
+                    left_rect = left_resp.response.rect;
 
-                    ui.allocate_ui_with_layout(
+                    let right_resp = ui.allocate_ui_with_layout(
                         Vec2::new(right_w, avail_h),
                         Layout::top_down(Align::Min),
                         |ui| {
@@ -184,6 +187,7 @@ pub fn render_workspace(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
                             );
                         },
                     );
+                    right_rect = right_resp.response.rect;
                 });
 
                 for act in left_actions {
@@ -191,6 +195,118 @@ pub fn render_workspace(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
                 }
                 for act in right_actions {
                     apply_pane_action(app, false, act, &ctx);
+                }
+
+                // Active Dual-Pane Drag-to-Copy overlay & drop target handling
+                if let Some(drag) = app.internal_drag.clone() {
+                    let mouse_down = zipcat_sys::is_primary_mouse_down();
+                    let pointer_pos = ctx.input(|i| i.pointer.latest_pos());
+                    let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+                    let target_rect = if drag.source_is_secondary {
+                        right_rect
+                    } else {
+                        left_rect
+                    };
+                    let hovering_target =
+                        pointer_pos.is_some_and(|pt| target_rect.contains(pt));
+
+                    if esc {
+                        app.internal_drag = None;
+                        ctx.stop_dragging();
+                    } else if mouse_down {
+                        // Seamless hand-off to native Windows OLE outbound drag when leaving ZipCat
+                        let outside_window = pointer_pos
+                            .is_none_or(|pt| !ctx.content_rect().shrink(6.0).contains(pt));
+                        if outside_window {
+                            app.internal_drag = None;
+                            app.prepare_outbound_drag(
+                                drag.source_is_secondary,
+                                &drag.dragged_name,
+                            );
+                        } else {
+                            let overlay = ctx.layer_painter(egui::LayerId::new(
+                                egui::Order::Foreground,
+                                Id::unique("dual_pane_drop_overlay"),
+                            ));
+                            if hovering_target {
+                                overlay.rect_filled(
+                                    target_rect,
+                                    theme::SURFACE_RADIUS,
+                                    ACCENT.gamma_multiply(0.08),
+                                );
+                                overlay.rect_stroke(
+                                    target_rect,
+                                    theme::SURFACE_RADIUS,
+                                    Stroke::new(2.0_f32, ACCENT),
+                                    StrokeKind::Inside,
+                                );
+                                let badge_rect = Rect::from_center_size(
+                                    Pos2::new(target_rect.center().x, target_rect.top() + 24.0),
+                                    Vec2::new(210.0, 26.0),
+                                );
+                                overlay.rect_filled(
+                                    badge_rect,
+                                    theme::CONTROL_RADIUS,
+                                    ACCENT_BTN,
+                                );
+                                overlay.text(
+                                    badge_rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    "Drop here to Copy (original kept)",
+                                    FontId::proportional(11.8),
+                                    Color32::WHITE,
+                                );
+                            }
+                            if let Some(pt) = pointer_pos {
+                                let pill_pos = Pos2::new(pt.x + 14.0, pt.y + 14.0);
+                                egui::Area::new(Id::unique("dual_pane_drag_cursor_pill"))
+                                    .order(egui::Order::Tooltip)
+                                    .fixed_pos(pill_pos)
+                                    .interactable(false)
+                                    .show(&ctx, |ui| {
+                                        egui::Frame::new()
+                                            .fill(p.window_bg)
+                                            .stroke(Stroke::new(
+                                                1.2_f32,
+                                                if hovering_target { ACCENT } else { p.border_ctrl },
+                                            ))
+                                            .corner_radius(theme::CONTROL_RADIUS)
+                                            .inner_margin(Margin::symmetric(10, 5))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                                    ui.label(
+                                                        RichText::new("+")
+                                                            .size(12.5)
+                                                            .strong()
+                                                            .color(GREEN),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(&drag.label)
+                                                            .size(12.0)
+                                                            .strong()
+                                                            .color(p.text_primary),
+                                                    );
+                                                });
+                                            });
+                                    });
+                            }
+                            ctx.set_cursor_icon(if hovering_target {
+                                egui::CursorIcon::Copy
+                            } else {
+                                egui::CursorIcon::Grabbing
+                            });
+                            ctx.request_repaint();
+                        }
+                    } else {
+                        let finished = app.internal_drag.take();
+                        ctx.stop_dragging();
+                        if hovering_target
+                            && let Some(d) = finished
+                        {
+                            app.finish_dual_pane_drop_copy(d);
+                        }
+                    }
                 }
             } else {
                 let mut actions = Vec::new();
@@ -1698,9 +1814,10 @@ fn render_local_table(
     });
 
     let all_checked = !rows.is_empty() && rows.iter().all(|r| pane.checked.contains(&r.name));
+    let visible_names: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
     let mut toggle_all = all_checked;
     let mut new_sort = None;
-    let mut clicked_focus = None;
+    let mut row_click: Option<RowClickEvent> = None;
     let mut toggled_check: Option<(String, bool)> = None;
 
     let avail_w = ui.available_width();
@@ -1845,13 +1962,13 @@ fn render_local_table(
                             let (g, col) = local_item_icon(item, p);
                             let resp = draw_row_name(ui, g, col, &item.name, is_sel, show_grid, p);
                             if resp.clicked() {
-                                clicked_focus = Some(item.name.clone());
+                                row_click = Some(classify_row_click(ui, item.name.clone()));
                             }
                             if drag_threshold_exceeded(&resp, ui) {
                                 actions.push(PaneAction::StartOutboundDrag(item.name.clone()));
                             }
                             if resp.double_clicked() {
-                                clicked_focus = Some(item.name.clone());
+                                row_click = Some(RowClickEvent::ContextPreserve(item.name.clone()));
                                 if item.is_dir {
                                     actions.push(PaneAction::EnterLocalDir(item.path.clone()));
                                 } else if item.archive_format.is_some() {
@@ -1865,7 +1982,7 @@ fn render_local_table(
                                 }
                             }
                             resp.context_menu(|ui| {
-                                clicked_focus = Some(item.name.clone());
+                                row_click = Some(RowClickEvent::ContextPreserve(item.name.clone()));
                                 render_local_context_menu(ui, item, dual_ctx, actions);
                             });
                         });
@@ -1939,7 +2056,14 @@ fn render_local_table(
             });
     });
 
-    apply_table_state_mutations(pane, new_sort, toggled_check, clicked_focus, actions);
+    apply_table_state_mutations(
+        pane,
+        &visible_names,
+        new_sort,
+        toggled_check,
+        row_click,
+        actions,
+    );
 }
 
 fn render_local_context_menu(
@@ -2116,9 +2240,10 @@ fn render_remote_table(
     });
 
     let all_checked = !rows.is_empty() && rows.iter().all(|r| pane.checked.contains(&r.name));
+    let visible_names: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
     let mut toggle_all = all_checked;
     let mut new_sort = None;
-    let mut clicked_focus = None;
+    let mut row_click: Option<RowClickEvent> = None;
     let mut toggled_check: Option<(String, bool)> = None;
 
     let avail_w = ui.available_width();
@@ -2277,13 +2402,13 @@ fn render_remote_table(
                             };
                             let resp = draw_row_name(ui, g, col, &display_name, is_sel, show_grid, p);
                             if resp.clicked() {
-                                clicked_focus = Some(item.name.clone());
+                                row_click = Some(classify_row_click(ui, item.name.clone()));
                             }
                             if drag_threshold_exceeded(&resp, ui) {
                                 actions.push(PaneAction::StartOutboundDrag(item.name.clone()));
                             }
                             if resp.double_clicked() {
-                                clicked_focus = Some(item.name.clone());
+                                row_click = Some(RowClickEvent::ContextPreserve(item.name.clone()));
                                 if item.is_dir {
                                     actions.push(PaneAction::EnterRemoteDir {
                                         session_id: cur_sid,
@@ -2300,7 +2425,7 @@ fn render_remote_table(
                                 }
                             }
                             resp.context_menu(|ui| {
-                                clicked_focus = Some(item.name.clone());
+                                row_click = Some(RowClickEvent::ContextPreserve(item.name.clone()));
                                 ui.set_min_width(225.0);
                                 if item.is_dir && ui.button("Open Remote Folder").clicked() {
                                     actions.push(PaneAction::EnterRemoteDir {
@@ -2417,7 +2542,14 @@ fn render_remote_table(
             });
     });
 
-    apply_table_state_mutations(pane, new_sort, toggled_check, clicked_focus, actions);
+    apply_table_state_mutations(
+        pane,
+        &visible_names,
+        new_sort,
+        toggled_check,
+        row_click,
+        actions,
+    );
 }
 
 // ============================================================================
@@ -2472,9 +2604,10 @@ fn render_archive_table(
     });
 
     let all_checked = !rows.is_empty() && rows.iter().all(|r| pane.checked.contains(&r.name));
+    let visible_names: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
     let mut toggle_all = all_checked;
     let mut new_sort = None;
-    let mut clicked_focus = None;
+    let mut row_click: Option<RowClickEvent> = None;
     let mut toggled_check: Option<(String, bool)> = None;
 
     let avail_w = ui.available_width();
@@ -2685,13 +2818,14 @@ fn render_archive_table(
                                 let resp =
                                     draw_row_name(ui, g, col, &item.name, is_sel, show_grid, p);
                                 if resp.clicked() {
-                                    clicked_focus = Some(item.name.clone());
+                                    row_click = Some(classify_row_click(ui, item.name.clone()));
                                 }
                                 if !is_remote_zip && drag_threshold_exceeded(&resp, ui) {
                                     actions.push(PaneAction::StartOutboundDrag(item.name.clone()));
                                 }
                                 if resp.double_clicked() {
-                                    clicked_focus = Some(item.name.clone());
+                                    row_click =
+                                        Some(RowClickEvent::ContextPreserve(item.name.clone()));
                                     if item.is_dir {
                                         actions.push(PaneAction::SetArchiveSubpath(
                                             item.full_path.clone(),
@@ -2701,7 +2835,8 @@ fn render_archive_table(
                                     }
                                 }
                                 resp.context_menu(|ui| {
-                                    clicked_focus = Some(item.name.clone());
+                                    row_click =
+                                        Some(RowClickEvent::ContextPreserve(item.name.clone()));
                                     ui.set_min_width(195.0);
                                     if item.is_dir && ui.button("Open Folder").clicked() {
                                         actions.push(PaneAction::SetArchiveSubpath(
@@ -2861,14 +2996,40 @@ fn render_archive_table(
         },
     );
 
-    apply_table_state_mutations(pane, new_sort, toggled_check, clicked_focus, actions);
+    apply_table_state_mutations(
+        pane,
+        &visible_names,
+        new_sort,
+        toggled_check,
+        row_click,
+        actions,
+    );
+}
+
+enum RowClickEvent {
+    Plain(String),
+    CtrlToggle(String),
+    ShiftRange(String),
+    ContextPreserve(String),
+}
+
+fn classify_row_click(ui: &Ui, name: String) -> RowClickEvent {
+    let mods = ui.input(|i| i.modifiers);
+    if mods.ctrl || mods.command {
+        RowClickEvent::CtrlToggle(name)
+    } else if mods.shift {
+        RowClickEvent::ShiftRange(name)
+    } else {
+        RowClickEvent::Plain(name)
+    }
 }
 
 fn apply_table_state_mutations(
     pane: &mut ExplorerPane,
+    visible_names: &[String],
     new_sort: Option<SortCol>,
     toggled_check: Option<(String, bool)>,
-    clicked_focus: Option<String>,
+    row_click: Option<RowClickEvent>,
     actions: &mut Vec<PaneAction>,
 ) {
     if let Some(col) = new_sort {
@@ -2888,8 +3049,48 @@ fn apply_table_state_mutations(
         pane.focused = Some(name);
         actions.push(PaneAction::FocusThisPane);
     }
-    if let Some(name) = clicked_focus {
-        pane.focused = Some(name);
+    if let Some(ev) = row_click {
+        match ev {
+            RowClickEvent::Plain(name) => {
+                pane.checked.clear();
+                pane.focused = Some(name);
+            }
+            RowClickEvent::CtrlToggle(name) => {
+                if pane.checked.is_empty()
+                    && let Some(prev) = pane.focused.clone()
+                    && prev != name
+                {
+                    pane.checked.insert(prev);
+                }
+                if !pane.checked.remove(&name) {
+                    pane.checked.insert(name.clone());
+                }
+                pane.focused = Some(name);
+            }
+            RowClickEvent::ShiftRange(name) => {
+                let target_idx = visible_names.iter().position(|n| n == &name);
+                let anchor_idx = pane
+                    .focused
+                    .as_ref()
+                    .and_then(|f| visible_names.iter().position(|n| n == f))
+                    .or(target_idx);
+                if let (Some(a), Some(b)) = (anchor_idx, target_idx) {
+                    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                    pane.checked.clear();
+                    for item_name in &visible_names[lo..=hi] {
+                        pane.checked.insert(item_name.clone());
+                    }
+                } else {
+                    pane.checked.insert(name.clone());
+                }
+                pane.focused = Some(name);
+            }
+            RowClickEvent::ContextPreserve(name) => {
+                if !pane.checked.contains(&name) {
+                    pane.focused = Some(name);
+                }
+            }
+        }
         actions.push(PaneAction::FocusThisPane);
     }
 }
@@ -3201,7 +3402,7 @@ fn apply_pane_action(
             app.show_toast("Copied to clipboard");
         }
         PaneAction::StartOutboundDrag(name) => {
-            app.prepare_outbound_drag(is_secondary, &name);
+            app.begin_pane_drag(is_secondary, name);
         }
         PaneAction::MountVeraCryptFile(path) => {
             app.secondary_focused = is_secondary;
@@ -3477,9 +3678,10 @@ fn render_vc_table(
     });
 
     let all_checked = !rows.is_empty() && rows.iter().all(|r| pane.checked.contains(&r.name));
+    let visible_names: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
     let mut toggle_all = all_checked;
     let mut new_sort = None;
-    let mut clicked_focus = None;
+    let mut row_click: Option<RowClickEvent> = None;
     let mut toggled_check: Option<(String, bool)> = None;
 
     let avail_w = ui.available_width();
@@ -3624,13 +3826,13 @@ fn render_vc_table(
                             };
                             let resp = draw_row_name(ui, g, col, &item.name, is_sel, show_grid, p);
                             if resp.clicked() {
-                                clicked_focus = Some(item.name.clone());
+                                row_click = Some(classify_row_click(ui, item.name.clone()));
                             }
                             if drag_threshold_exceeded(&resp, ui) {
                                 actions.push(PaneAction::StartOutboundDrag(item.name.clone()));
                             }
                             if resp.double_clicked() {
-                                clicked_focus = Some(item.name.clone());
+                                row_click = Some(RowClickEvent::ContextPreserve(item.name.clone()));
                                 if item.is_dir {
                                     actions.push(PaneAction::EnterVcDir {
                                         mount_id: cur_mid,
@@ -3647,7 +3849,7 @@ fn render_vc_table(
                                 }
                             }
                             resp.context_menu(|ui| {
-                                clicked_focus = Some(item.name.clone());
+                                row_click = Some(RowClickEvent::ContextPreserve(item.name.clone()));
                                 ui.set_min_width(210.0);
                                 if item.is_dir && ui.button("Open Encrypted Folder").clicked() {
                                     actions.push(PaneAction::EnterVcDir {
@@ -3747,5 +3949,12 @@ fn render_vc_table(
             });
     });
 
-    apply_table_state_mutations(pane, new_sort, toggled_check, clicked_focus, actions);
+    apply_table_state_mutations(
+        pane,
+        &visible_names,
+        new_sort,
+        toggled_check,
+        row_click,
+        actions,
+    );
 }

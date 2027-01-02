@@ -2,6 +2,12 @@
 
 All notable changes to **ZipCat** will be documented in this file.
 
+## [1.4.2]
+
+### Added
+- **Dual-Pane Drag-to-Copy**: Drag one or more files or folders directly between the Left and Right panes in Dual-Pane mode across any combination of Local folders, Archives, Remote (`SFTP`/`FTPS`/`FTP`) servers, and mounted Encrypted Volumes. Dual-pane drag-and-drop **always copies** (never moves) so original source files are never modified or deleted, displays a live cursor copy badge and target-pane highlight, and seamlessly hands off to native Windows Explorer OLE drag-and-drop if dragged outside the ZipCat window.
+- **`Ctrl+Click`, `Shift+Click` & `Ctrl+A` Multi-Selection**: Select multiple items in the File Explorer using `Ctrl+Click` (toggle individual rows), `Shift+Click` (contiguous range selection), and `Ctrl+A` (select all) in addition to checkboxes, across Local, Archive, Remote, and Encrypted Volume tables.
+
 ## [1.4.1]
 
 ### Changed

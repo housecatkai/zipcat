@@ -1577,6 +1577,15 @@ pub struct Toast {
     pub expires_at: Instant,
 }
 
+/// Active in-app Dual-Pane drag state (always executes a **Copy** on drop onto the opposite pane,
+/// and seamlessly hands off to Win32 OLE outbound drag if dragged outside the ZipCat window).
+#[derive(Debug, Clone)]
+pub struct InternalPaneDrag {
+    pub source_is_secondary: bool,
+    pub dragged_name: String,
+    pub label: String,
+}
+
 // ============================================================================
 // Root Application State
 // ============================================================================
@@ -1622,6 +1631,7 @@ pub struct ZipCatApp {
     pub toast: Option<Toast>,
 
     pub pending_outbound_drag: Option<zipcat_sys::OutboundDragSource>,
+    pub internal_drag: Option<InternalPaneDrag>,
     pub suppress_self_drop_until: Option<Instant>,
 
     pub update_rx: Option<Receiver<UpdateEvent>>,
@@ -1678,6 +1688,7 @@ impl ZipCatApp {
             job: None,
             toast: None,
             pending_outbound_drag: None,
+            internal_drag: None,
             suppress_self_drop_until: None,
             update_rx: Some(spawn_auto_update(env!("CARGO_PKG_VERSION"))),
             update_banner: None,
@@ -3506,6 +3517,86 @@ impl ZipCatApp {
             tracker,
             rx,
         });
+    }
+
+    /// Start either an in-app Dual-Pane Copy drag (when Dual-Pane mode is active) or an
+    /// immediate Win32 OLE outbound drag to Windows Explorer (when in Single-Pane mode).
+    pub fn begin_pane_drag(&mut self, pane_is_secondary: bool, dragged_name: String) {
+        if self.pending_outbound_drag.is_some() || self.internal_drag.is_some() {
+            return;
+        }
+        if !self.prefs.dual_pane {
+            self.prepare_outbound_drag(pane_is_secondary, &dragged_name);
+            return;
+        }
+        let tab_idx = self.active_tab_index();
+        let pane = if pane_is_secondary {
+            &self.secondary_pane
+        } else {
+            &self.tabs[tab_idx]
+        };
+        let item_count = if pane.checked.contains(&dragged_name) {
+            pane.checked.len()
+        } else {
+            1
+        };
+        let label = if item_count == 1 {
+            format!("Copy \"{}\"", dragged_name)
+        } else {
+            format!("Copy {} items", item_count)
+        };
+        self.internal_drag = Some(InternalPaneDrag {
+            source_is_secondary: pane_is_secondary,
+            dragged_name,
+            label,
+        });
+    }
+
+    /// Complete an in-app Dual-Pane drag by **copying** (`is_move = false`) the dragged item(s)
+    /// into the opposite pane without ever modifying or deleting the source files.
+    pub fn finish_dual_pane_drop_copy(&mut self, drag: InternalPaneDrag) {
+        let tab_idx = self.active_tab_index();
+        let src_pane = if drag.source_is_secondary {
+            &mut self.secondary_pane
+        } else {
+            &mut self.tabs[tab_idx]
+        };
+        if !src_pane.checked.contains(&drag.dragged_name) {
+            src_pane.checked.clear();
+            src_pane.focused = Some(drag.dragged_name);
+        }
+        self.secondary_focused = drag.source_is_secondary;
+        self.execute_dual_pane_transfer(drag.source_is_secondary, false);
+    }
+
+    /// Select all items in the currently focused Explorer pane (`Ctrl+A`).
+    pub fn select_all_in_active_pane(&mut self) {
+        let pane = self.active_pane_mut();
+        pane.checked.clear();
+        match &pane.location {
+            PaneLocation::Local { items, .. } => {
+                for i in items {
+                    pane.checked.insert(i.name.clone());
+                }
+            }
+            PaneLocation::Archive { tree, subpath, .. }
+            | PaneLocation::RemoteArchive { tree, subpath, .. } => {
+                for i in tree.list_dir(subpath) {
+                    pane.checked.insert(i.name.clone());
+                }
+            }
+            PaneLocation::Remote { items, .. } => {
+                for i in items {
+                    pane.checked.insert(i.name.clone());
+                }
+            }
+            PaneLocation::VeraCrypt { items, .. } => {
+                for i in items {
+                    pane.checked.insert(i.name.clone());
+                }
+            }
+        }
+        self.sync_inspector();
     }
 
     /// Prepare an outbound OLE drag payload from a Local, Archive, or Remote pane so the user
