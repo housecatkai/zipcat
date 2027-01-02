@@ -2,6 +2,21 @@
 
 All notable changes to **ZipCat** will be documented in this file.
 
+## [1.2.0]
+
+### Changed
+- **Obsidian Studio UI Overhaul (Option A)**:
+  - Refined Dark, True-Black OLED, and Light palettes with a recessed obsidian workspace canvas (`#0f0f12` / `#000000` / `#eceef2`) framing crisp elevated Explorer cards (`9 px` radius) and soft `6 px` control radii.
+  - Upgraded the `40 px` titlebar with detached rounded pill tabs, subtle glowing status indicators, and a cleaner hairline divider.
+  - Replaced the heavy bordered toolbar with a slim `42 px` ghost-button command bar: warm-orange primary `Extract` pill, frameless icon-tinted actions (`Compress`, `Encrypt`, `Test`, `Delete`, `Remote`), recessed filter input, and compact right-aligned pill toggles for **Dual Pane**, **Transfers**, and **Inspector**.
+  - Slimmed the collapsed left icon rail to `46 px` and added a crisp `2.5 px` Housecat Orange left selection bar on selected Explorer rows.
+
+### Fixed
+- **Real-Time Byte-Level Archive Progress Reporting (Compress, Extract & Test)**:
+  - Wrapped `7z` (`sevenz-rust2`) and `tar` / `tar.gz` / `tar.zst` creation file readers in a streaming `ProgressReader` so `bytes_done` advances live every `64 KiB` while compressing (fixing the previous stall at `0%` on large files until completion) and honors mid-file cancellation immediately.
+  - Added single-pass compressed byte progress tracking to `extract_tar` and `test_tar`, initialized total byte counters in `test_zip`, filtered `extract_zip` totals for selected-only extractions, and routed skipped solid-block drains in `extract_7z` through `copy_with_progress`.
+  - Upgraded the live Job Progress Banner to show operation phase, percentage, `bytes_done / bytes_total`, live `MiB/s`, `ETA`, `done/total files`, current entry filename, and an animated indeterminate shimmer during initial file scans.
+
 ## [1.1.2]
 
 ### Fixed

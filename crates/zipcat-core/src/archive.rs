@@ -194,6 +194,9 @@ pub fn create_archive_with_progress(
     options: &CreateOptions,
     progress: Option<&ProgressTracker>,
 ) -> Result<usize, ZipCatError> {
+    if let Some(tracker) = progress {
+        tracker.set_phase("Scanning files…");
+    }
     let files = collect_inputs(inputs)?;
     if let Some(tracker) = progress {
         let total_bytes: u64 = files
@@ -203,6 +206,7 @@ pub fn create_archive_with_progress(
             .sum();
         let total_files = files.iter().filter(|(p, _)| p.is_file()).count() as u64;
         tracker.set_totals(total_files, total_bytes);
+        tracker.set_phase("Compressing…");
     }
 
     if let Some(parent) = archive_path.parent()
@@ -553,6 +557,39 @@ fn resolve_output_target(dest_dir: &Path, rel: &Path, mode: OverwriteMode) -> Op
     }
 }
 
+/// Wraps any `Read` stream so every chunk consumed by a streaming codec (such as 7z LZMA2,
+/// tar/gzip/zstd, or zip) updates `ProgressTracker` live and honors mid-file cancellation.
+struct ProgressReader<'a, R> {
+    inner: R,
+    progress: Option<&'a ProgressTracker>,
+}
+
+impl<'a, R> ProgressReader<'a, R> {
+    fn new(inner: R, progress: Option<&'a ProgressTracker>) -> Self {
+        Self { inner, progress }
+    }
+}
+
+impl<R: Read> Read for ProgressReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(p) = self.progress
+            && p.is_cancelled()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "zipcat-cancelled",
+            ));
+        }
+        let n = self.inner.read(buf)?;
+        if n > 0
+            && let Some(p) = self.progress
+        {
+            p.add_bytes(n as u64);
+        }
+        Ok(n)
+    }
+}
+
 fn copy_with_progress<R: Read + ?Sized, W: Write>(
     reader: &mut R,
     writer: &mut W,
@@ -631,12 +668,27 @@ fn extract_zip(
     let file = File::open(path)?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| ZipCatError::Codec(e.to_string()))?;
     if let Some(p) = progress {
+        p.set_phase("Extracting…");
         let mut total_bytes = 0u64;
         let mut total_items = 0u64;
         for i in 0..archive.len() {
             if let Ok(raw) = archive.by_index_raw(i)
                 && !raw.is_dir()
             {
+                if let Some(sel) = &options.selected_paths {
+                    let probe = ArchiveEntry {
+                        path: raw.name().to_owned(),
+                        is_dir: false,
+                        size: raw.size(),
+                        packed_size: raw.compressed_size(),
+                        method: String::new(),
+                        encrypted: raw.encrypted(),
+                        crc32: None,
+                    };
+                    if !entry_matches_selection(&probe, sel) {
+                        continue;
+                    }
+                }
                 total_bytes += raw.size();
                 total_items += 1;
             }
@@ -699,6 +751,9 @@ fn extract_zip(
             if let Some(parent) = out_path.parent() {
                 fs::create_dir_all(parent)?;
             }
+            if let Some(p) = progress {
+                p.set_current_item(entry.name().to_owned());
+            }
             let mut out = BufWriter::new(File::create(&out_path)?);
             copy_with_progress(&mut entry, &mut out, progress)?;
             out.flush()?;
@@ -722,6 +777,20 @@ fn test_zip(
 ) -> Result<usize, ZipCatError> {
     let file = File::open(path)?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| ZipCatError::Codec(e.to_string()))?;
+    if let Some(p) = progress {
+        p.set_phase("Testing integrity…");
+        let mut total_bytes = 0u64;
+        let mut total_items = 0u64;
+        for i in 0..archive.len() {
+            if let Ok(raw) = archive.by_index_raw(i)
+                && !raw.is_dir()
+            {
+                total_bytes += raw.size();
+                total_items += 1;
+            }
+        }
+        p.set_totals(total_items, total_bytes);
+    }
     let mut count = 0usize;
     let mut sink = io::sink();
 
@@ -848,6 +917,9 @@ fn create_zip(
                 .add_directory(rel_name, file_opts)
                 .map_err(|e| ZipCatError::Codec(e.to_string()))?;
         } else {
+            if let Some(p) = progress {
+                p.set_current_item(rel_name.clone());
+            }
             writer
                 .start_file(rel_name, file_opts)
                 .map_err(|e| ZipCatError::Codec(e.to_string()))?;
@@ -860,6 +932,9 @@ fn create_zip(
         }
     }
 
+    if let Some(p) = progress {
+        p.set_phase("Finalizing archive…");
+    }
     writer
         .finish()
         .map_err(|e| ZipCatError::Codec(e.to_string()))?;
@@ -954,6 +1029,7 @@ fn extract_7z(
     if let Some(p) = progress {
         let files_count = summary.entries.iter().filter(|e| !e.is_dir).count() as u64;
         p.set_totals(files_count, summary.total_size);
+        p.set_phase("Extracting…");
     }
 
     let pw = match passphrase.filter(|p| !p.is_empty()) {
@@ -986,8 +1062,14 @@ fn extract_7z(
                     crc32: None,
                 };
                 if !entry_matches_selection(&probe, sel) {
-                    // Drain stream so solid block decoder advances properly
-                    io::copy(reader, &mut io::sink())?;
+                    // Drain stream so solid block decoder advances AND progress bar keeps moving
+                    let mut sink = io::sink();
+                    if let Err(ZipCatError::Cancelled) =
+                        copy_with_progress(reader, &mut sink, progress)
+                    {
+                        cancelled = true;
+                        return Ok(false);
+                    }
                     return Ok(true);
                 }
             }
@@ -999,11 +1081,15 @@ fn extract_7z(
                 fs::create_dir_all(dest_dir.join(rel))?;
             } else {
                 let Some(target) = resolve_output_target(dest_dir, &rel, options.overwrite) else {
-                    io::copy(reader, &mut io::sink())?;
+                    let mut sink = io::sink();
+                    let _ = copy_with_progress(reader, &mut sink, progress);
                     return Ok(true);
                 };
                 if let Some(parent) = target.parent() {
                     fs::create_dir_all(parent)?;
+                }
+                if let Some(p) = progress {
+                    p.set_current_item(entry.name.clone());
                 }
                 let mut out = BufWriter::new(File::create(&target)?);
                 match copy_with_progress(reader, &mut out, progress) {
@@ -1054,6 +1140,7 @@ fn test_7z(
     if let Some(p) = progress {
         let files_count = summary.entries.iter().filter(|e| !e.is_dir).count() as u64;
         p.set_totals(files_count, summary.total_size);
+        p.set_phase("Extracting…");
     }
     let pw = match passphrase.filter(|p| !p.is_empty()) {
         Some(p) => sevenz_rust2::Password::from(p.as_str()),
@@ -1196,19 +1283,28 @@ fn create_7z(
                 .push_archive_entry::<&[u8]>(entry, None)
                 .map_err(|e| ZipCatError::Codec(e.to_string()))?;
         } else {
-            let size = fs::metadata(src).map(|m| m.len()).unwrap_or(0);
-            let file = File::open(src)?;
-            writer
-                .push_archive_entry(entry, Some(BufReader::new(file)))
-                .map_err(|e| ZipCatError::Codec(e.to_string()))?;
             if let Some(p) = progress {
-                p.add_bytes(size);
+                p.set_current_item(rel_name.clone());
+            }
+            let file = File::open(src)?;
+            let prog_reader =
+                ProgressReader::new(BufReader::with_capacity(64 * 1024, file), progress);
+            if let Err(err) = writer.push_archive_entry(entry, Some(prog_reader)) {
+                if progress.is_some_and(ProgressTracker::is_cancelled) {
+                    return Err(ZipCatError::Cancelled);
+                }
+                return Err(ZipCatError::Codec(err.to_string()));
+            }
+            if let Some(p) = progress {
                 p.inc_items();
             }
             count += 1;
         }
     }
 
+    if let Some(p) = progress {
+        p.set_phase("Writing 7z headers…");
+    }
     writer
         .finish()
         .map_err(|e| ZipCatError::Codec(e.to_string()))?;
@@ -1219,8 +1315,17 @@ fn create_7z(
 // TAR / TAR.GZ / TAR.ZST Implementation
 // ============================================================================
 
-fn open_tar_reader(path: &Path, format: ArchiveFormat) -> Result<Box<dyn Read>, ZipCatError> {
-    let file = BufReader::new(File::open(path)?);
+fn open_tar_reader_with_progress<'a>(
+    path: &Path,
+    format: ArchiveFormat,
+    progress: Option<&'a ProgressTracker>,
+) -> Result<Box<dyn Read + 'a>, ZipCatError> {
+    let raw = File::open(path)?;
+    if let Some(p) = progress {
+        let compressed_len = raw.metadata().map(|m| m.len()).unwrap_or(0);
+        p.set_totals(0, compressed_len);
+    }
+    let file = BufReader::with_capacity(64 * 1024, ProgressReader::new(raw, progress));
     match format {
         ArchiveFormat::Tar => Ok(Box::new(file)),
         ArchiveFormat::TarGz => Ok(Box::new(GzDecoder::new(file))),
@@ -1231,6 +1336,10 @@ fn open_tar_reader(path: &Path, format: ArchiveFormat) -> Result<Box<dyn Read>, 
         }
         _ => unreachable!(),
     }
+}
+
+fn open_tar_reader(path: &Path, format: ArchiveFormat) -> Result<Box<dyn Read>, ZipCatError> {
+    open_tar_reader_with_progress(path, format, None)
 }
 
 fn list_tar(path: &Path, format: ArchiveFormat) -> Result<ArchiveSummary, ZipCatError> {
@@ -1280,7 +1389,10 @@ fn extract_tar(
     options: &ExtractOptions,
     progress: Option<&ProgressTracker>,
 ) -> Result<usize, ZipCatError> {
-    let reader = open_tar_reader(path, format)?;
+    if let Some(p) = progress {
+        p.set_phase("Extracting…");
+    }
+    let reader = open_tar_reader_with_progress(path, format, progress)?;
     let mut archive = tar::Archive::new(reader);
     let mut count = 0usize;
 
@@ -1290,7 +1402,13 @@ fn extract_tar(
         {
             return Err(ZipCatError::Cancelled);
         }
-        let mut entry = item?;
+        let mut entry = match item {
+            Ok(e) => e,
+            Err(_) if progress.is_some_and(ProgressTracker::is_cancelled) => {
+                return Err(ZipCatError::Cancelled);
+            }
+            Err(e) => return Err(e.into()),
+        };
         let raw_path = entry.path()?.to_string_lossy().into_owned();
         let is_dir = entry.header().entry_type().is_dir();
 
@@ -1319,8 +1437,17 @@ fn extract_tar(
             if let Some(parent) = out_path.parent() {
                 fs::create_dir_all(parent)?;
             }
+            if let Some(p) = progress {
+                p.set_current_item(raw_path.clone());
+            }
             let mut out = BufWriter::new(File::create(&out_path)?);
-            copy_with_progress(&mut entry, &mut out, progress)?;
+            // Underlying compressed/raw file bytes are already tracked live by `ProgressReader`.
+            if let Err(err) = io::copy(&mut entry, &mut out) {
+                if progress.is_some_and(ProgressTracker::is_cancelled) {
+                    return Err(ZipCatError::Cancelled);
+                }
+                return Err(err.into());
+            }
             out.flush()?;
             if options.preserve_motw {
                 let _ = zipcat_sys::propagate_zone_identifier(motw_source, &out_path);
@@ -1339,15 +1466,26 @@ fn test_tar(
     format: ArchiveFormat,
     progress: Option<&ProgressTracker>,
 ) -> Result<usize, ZipCatError> {
-    let reader = open_tar_reader(path, format)?;
+    if let Some(p) = progress {
+        p.set_phase("Testing integrity…");
+    }
+    let reader = open_tar_reader_with_progress(path, format, progress)?;
     let mut archive = tar::Archive::new(reader);
     let mut count = 0usize;
     let mut sink = io::sink();
 
     for item in archive.entries()? {
+        if progress.is_some_and(ProgressTracker::is_cancelled) {
+            return Err(ZipCatError::Cancelled);
+        }
         let mut entry = item?;
         if !entry.header().entry_type().is_dir() {
-            copy_with_progress(&mut entry, &mut sink, progress)?;
+            if let Err(err) = io::copy(&mut entry, &mut sink) {
+                if progress.is_some_and(ProgressTracker::is_cancelled) {
+                    return Err(ZipCatError::Cancelled);
+                }
+                return Err(err.into());
+            }
             if let Some(p) = progress {
                 p.inc_items();
             }
@@ -1447,10 +1585,23 @@ fn write_tar_entries<W: Write>(
         if src.is_dir() {
             builder.append_dir(rel_name, src)?;
         } else {
-            let size = fs::metadata(src).map(|m| m.len()).unwrap_or(0);
-            builder.append_path_with_name(src, rel_name)?;
             if let Some(p) = progress {
-                p.add_bytes(size);
+                p.set_current_item(rel_name.clone());
+            }
+            let meta = fs::metadata(src)?;
+            let mut header = tar::Header::new_gnu();
+            header.set_metadata(&meta);
+            header.set_cksum();
+            let file = File::open(src)?;
+            let prog_reader =
+                ProgressReader::new(BufReader::with_capacity(64 * 1024, file), progress);
+            if let Err(err) = builder.append_data(&mut header, rel_name, prog_reader) {
+                if progress.is_some_and(ProgressTracker::is_cancelled) {
+                    return Err(ZipCatError::Cancelled);
+                }
+                return Err(err.into());
+            }
+            if let Some(p) = progress {
                 p.inc_items();
             }
             count += 1;
@@ -1839,6 +1990,61 @@ mod tests {
             fs::read(out_7z.join("sample").join("hello.txt")).unwrap(),
             b"Hello from ZipCat!"
         );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn progress_reporting_tracks_bytes_across_7z_zip_and_tar_zst() {
+        let base = std::env::temp_dir().join(format!("zipcat-prog-{}", std::process::id()));
+        let src_dir = base.join("payload");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&src_dir).unwrap();
+        let big_payload = vec![b'Z'; 256 * 1024];
+        fs::write(src_dir.join("blob.bin"), &big_payload).unwrap();
+
+        for (name, fmt) in [
+            ("prog.7z", ArchiveFormat::SevenZip),
+            ("prog.zip", ArchiveFormat::Zip),
+            ("prog.tar.zst", ArchiveFormat::TarZst),
+        ] {
+            let arch = base.join(name);
+            let c_tracker = ProgressTracker::new();
+            let opts = CreateOptions {
+                format: fmt,
+                level: CompressionLevel::Fast,
+                ..Default::default()
+            };
+            let created = create_archive_with_progress(
+                &arch,
+                std::slice::from_ref(&src_dir),
+                &opts,
+                Some(&c_tracker),
+            )
+            .unwrap();
+            assert_eq!(created, 1);
+            let c_snap = c_tracker.snapshot();
+            assert_eq!(c_snap.bytes_total, big_payload.len() as u64);
+            assert_eq!(c_snap.bytes_done, big_payload.len() as u64);
+            assert_eq!(c_snap.items_done, 1);
+            assert!((c_snap.fraction - 1.0).abs() < 1e-4);
+
+            let e_tracker = ProgressTracker::new();
+            let out_dir = base.join(format!("out-{name}"));
+            let extracted = extract_archive_with_options(
+                &arch,
+                &out_dir,
+                None,
+                &ExtractOptions::default(),
+                Some(&e_tracker),
+            )
+            .unwrap();
+            assert_eq!(extracted, 1);
+            let e_snap = e_tracker.snapshot();
+            assert!(e_snap.bytes_total > 0);
+            assert!(e_snap.bytes_done > 0);
+            assert_eq!(e_snap.items_done, 1);
+        }
 
         let _ = fs::remove_dir_all(&base);
     }

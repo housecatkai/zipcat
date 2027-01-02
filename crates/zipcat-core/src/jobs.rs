@@ -1,7 +1,7 @@
 //! Lock-free atomic progress tracking and cancellation for multi-threaded jobs.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// Shared atomic tracker passed into background compress/extract/test/encrypt workers.
@@ -13,10 +13,12 @@ pub struct ProgressTracker {
     items_total: AtomicU64,
     cancelled: AtomicBool,
     started_at: Instant,
+    current_item: Mutex<String>,
+    phase: Mutex<String>,
 }
 
 /// Immutable point-in-time snapshot polled by the GUI at frame rate.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct ProgressSnapshot {
     pub bytes_done: u64,
     pub bytes_total: u64,
@@ -24,6 +26,9 @@ pub struct ProgressSnapshot {
     pub items_total: u64,
     pub fraction: f32,
     pub mib_per_sec: f64,
+    pub eta_seconds: Option<u64>,
+    pub current_item: String,
+    pub phase: String,
 }
 
 impl Default for ProgressTracker {
@@ -35,6 +40,8 @@ impl Default for ProgressTracker {
             items_total: AtomicU64::new(0),
             cancelled: AtomicBool::new(false),
             started_at: Instant::now(),
+            current_item: Mutex::new(String::new()),
+            phase: Mutex::new("Preparing…".to_owned()),
         }
     }
 }
@@ -47,6 +54,18 @@ impl ProgressTracker {
     pub fn set_totals(&self, items_total: u64, bytes_total: u64) {
         self.items_total.store(items_total, Ordering::Relaxed);
         self.bytes_total.store(bytes_total, Ordering::Relaxed);
+    }
+
+    pub fn set_phase(&self, phase: impl Into<String>) {
+        if let Ok(mut guard) = self.phase.lock() {
+            *guard = phase.into();
+        }
+    }
+
+    pub fn set_current_item(&self, item: impl Into<String>) {
+        if let Ok(mut guard) = self.current_item.lock() {
+            *guard = item.into();
+        }
     }
 
     pub fn add_bytes(&self, delta: u64) {
@@ -80,11 +99,24 @@ impl ProgressTracker {
         };
 
         let elapsed = self.started_at.elapsed().as_secs_f64();
-        let mib_per_sec = if elapsed > 0.02 {
-            (bytes_done as f64 / (1024.0 * 1024.0)) / elapsed
+        let bytes_per_sec = if elapsed > 0.05 && bytes_done > 0 {
+            bytes_done as f64 / elapsed
         } else {
             0.0
         };
+        let mib_per_sec = bytes_per_sec / (1024.0 * 1024.0);
+        let eta_seconds = if bytes_total > bytes_done && bytes_per_sec > 1024.0 {
+            Some(((bytes_total - bytes_done) as f64 / bytes_per_sec).ceil() as u64)
+        } else {
+            None
+        };
+
+        let current_item = self
+            .current_item
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let phase = self.phase.lock().map(|g| g.clone()).unwrap_or_default();
 
         ProgressSnapshot {
             bytes_done,
@@ -93,6 +125,9 @@ impl ProgressTracker {
             items_total,
             fraction,
             mib_per_sec,
+            eta_seconds,
+            current_item,
+            phase,
         }
     }
 }

@@ -79,12 +79,12 @@ pub fn window_border_and_resize(ctx: &egui::Context, p: &Palette) {
     }
 }
 
-/// Custom 38px Titlebar with ZipCat mark, open Explorer/Archive tabs, theme switcher, and window buttons.
+/// Custom 40px Titlebar (Obsidian Studio) with ZipCat mark, detached pill tabs, theme switcher, and window buttons.
 pub fn render_titlebar(ui: &mut Ui, ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
     let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
 
     egui::Panel::top("custom_titlebar")
-        .exact_size(38.0)
+        .exact_size(40.0)
         .show_separator_line(false)
         .frame(
             egui::Frame::new()
@@ -125,7 +125,7 @@ pub fn render_titlebar(ui: &mut Ui, ctx: &egui::Context, app: &mut ZipCatApp, p:
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
 
-                // Brand Logo + Name
+                // Brand Logo + Name + hairline divider
                 let logo_id = Id::unique("zipcat-titlebar-logo");
                 let logo_tex = ui
                     .data(|d| d.get_temp::<TextureHandle>(logo_id))
@@ -138,15 +138,18 @@ pub fn render_titlebar(ui: &mut Ui, ctx: &egui::Context, app: &mut ZipCatApp, p:
                         ui.data_mut(|d| d.insert_temp(logo_id, tex.clone()));
                         tex
                     });
-                ui.add(egui::Image::new(&logo_tex).fit_to_exact_size(Vec2::new(20.0, 20.0)));
+                ui.add(egui::Image::new(&logo_tex).fit_to_exact_size(Vec2::new(19.0, 19.0)));
                 ui.label(
                     RichText::new("ZipCat")
-                        .size(13.8)
+                        .size(13.5)
                         .strong()
                         .color(p.text_primary),
                 );
 
-                ui.add_space(8.0);
+                ui.add_space(4.0);
+                let (sep, _) = ui.allocate_exact_size(Vec2::new(1.0, 16.0), Sense::hover());
+                ui.painter().rect_filled(sep, 0.0, p.border_surf);
+                ui.add_space(4.0);
 
                 // Multi-Tab Strip
                 let mut switch_to = None;
@@ -268,14 +271,14 @@ fn draw_titlebar_tab(
     let extra = 28.0 + if closable { 18.0 } else { 0.0 };
     let tab_w = (text_w + extra).clamp(96.0, 205.0);
 
-    let (outer, _) = ui.allocate_exact_size(Vec2::new(tab_w, 38.0), Sense::hover());
-    let tab_rect = Rect::from_min_max(Pos2::new(outer.left(), outer.bottom() - 31.0), outer.max);
+    let (outer, _) = ui.allocate_exact_size(Vec2::new(tab_w, 40.0), Sense::hover());
+    let tab_rect = Rect::from_center_size(outer.center(), Vec2::new(tab_w, 28.0));
 
     // Non-overlapping hit regions: `body_hit_rect` stops strictly left of `close_rect`
     // so `tab_resp` never intercepts hover or click events intended for the `×` close button!
     let close_rect = Rect::from_center_size(
-        Pos2::new(tab_rect.right() - 14.0, tab_rect.center().y),
-        Vec2::new(20.0, 20.0),
+        Pos2::new(tab_rect.right() - 13.0, tab_rect.center().y),
+        Vec2::new(19.0, 19.0),
     );
     let body_right = if closable {
         (close_rect.left() - 2.0).max(tab_rect.left() + 24.0)
@@ -298,35 +301,18 @@ fn draw_titlebar_tab(
 
     let any_hovered = tab_resp.hovered() || close_resp.as_ref().is_some_and(|r| r.hovered());
 
-    let top_round = CornerRadius {
-        nw: 6,
-        ne: 6,
-        sw: 0,
-        se: 0,
-    };
+    // Obsidian Studio detached pill tab styling
     if active {
         ui.painter().rect(
             tab_rect,
-            top_round,
-            p.panel_bg,
-            Stroke::new(1.0_f32, p.border_surf),
+            theme::CONTROL_RADIUS,
+            p.window_bg,
+            Stroke::new(1.0_f32, p.border_ctrl),
             StrokeKind::Inside,
         );
-        ui.painter().line_segment(
-            [
-                Pos2::new(tab_rect.left() + 1.0, tab_rect.bottom()),
-                Pos2::new(tab_rect.right() - 1.0, tab_rect.bottom()),
-            ],
-            Stroke::new(2.0_f32, p.panel_bg),
-        );
-        let accent_bar = Rect::from_min_max(
-            Pos2::new(tab_rect.left() + 10.0, tab_rect.top()),
-            Pos2::new(tab_rect.right() - 10.0, tab_rect.top() + 2.0),
-        );
-        ui.painter()
-            .rect_filled(accent_bar, CornerRadius::same(1), ACCENT);
     } else if any_hovered {
-        ui.painter().rect_filled(tab_rect, top_round, p.faint_bg);
+        ui.painter()
+            .rect_filled(tab_rect, theme::CONTROL_RADIUS, p.row_hover);
     }
 
     let (glyph, g_col) = if is_unenc_remote {
@@ -338,18 +324,22 @@ fn draw_titlebar_tab(
     } else if is_archive {
         (icon::ARCHIVE, ACCENT)
     } else {
-        (icon::FOLDER, p.text_weak)
+        (icon::FOLDER, if active { ACCENT } else { p.text_weak })
     };
     let mut text_x = tab_rect.left() + 10.0;
-    if theme::has_icon_font(ui) {
+    if active && !is_unenc_remote && !is_remote && !is_encrypted {
+        ui.painter()
+            .circle_filled(Pos2::new(text_x + 3.0, tab_rect.center().y), 3.0, g_col);
+        text_x += 12.0;
+    } else if theme::has_icon_font(ui) {
         ui.painter().text(
             Pos2::new(text_x + 5.0, tab_rect.center().y),
             egui::Align2::CENTER_CENTER,
             glyph,
-            FontId::new(12.0, FontFamily::Name(theme::ICON_FONT.into())),
+            FontId::new(11.5, FontFamily::Name(theme::ICON_FONT.into())),
             g_col,
         );
-        text_x += 17.0;
+        text_x += 16.0;
     }
 
     let max_label_w = (if closable {
@@ -497,32 +487,32 @@ fn draw_window_controls(ui: &mut Ui, ctx: &egui::Context, is_maximized: bool, p:
     }
 }
 
-/// Responsive Primary Action Ribbon.
+/// Slim Obsidian Studio Ghost Command Ribbon (`42px`).
 pub fn render_action_ribbon(ui: &mut Ui, ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
     let has_target_archive = app.active_pane().target_archive_for_action().is_some();
     let win_w = ctx.content_rect().width();
     let compact_ribbon = win_w < 930.0;
 
     egui::Panel::top("action_ribbon")
-        .exact_size(46.0)
+        .exact_size(42.0)
         .show_separator_line(false)
         .frame(
             egui::Frame::new()
                 .fill(p.panel_bg)
-                .inner_margin(Margin::symmetric(14, 8)),
+                .inner_margin(Margin::symmetric(12, 6)),
         )
         .show(ui, |ui| {
             let rect = ui.max_rect();
             ui.painter().line_segment(
                 [
-                    Pos2::new(rect.left() - 14.0, rect.bottom() + 8.0),
-                    Pos2::new(rect.right() + 14.0, rect.bottom() + 8.0),
+                    Pos2::new(rect.left() - 12.0, rect.bottom() + 6.0),
+                    Pos2::new(rect.right() + 12.0, rect.bottom() + 6.0),
                 ],
                 Stroke::new(1.0_f32, p.border_surf),
             );
 
             ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 7.0;
+                ui.spacing_mut().item_spacing.x = 5.0;
 
                 if theme::primary_button(ui, has_target_archive, Some(icon::EXTRACT), "Extract")
                     .on_hover_text("Extract opened or selected archive")
@@ -531,27 +521,27 @@ pub fn render_action_ribbon(ui: &mut Ui, ctx: &egui::Context, app: &mut ZipCatAp
                     app.open_extract_dialog();
                 }
 
-                let add_label = if compact_ribbon { "Compress" } else { "Add / Compress" };
-                if theme::action_button(ui, true, Some(icon::ADD), Some(ACCENT), add_label)
+                if theme::ghost_action_button(ui, true, Some(icon::ADD), Some(ACCENT), "Compress", p)
                     .on_hover_text("Create a new archive from selected files or folders (Ctrl+N)")
                     .clicked()
                 {
                     app.open_compress_dialog_for_selection(false);
                 }
 
-                if theme::action_button(ui, true, Some(icon::LOCK), Some(PURPLE), "Encrypt")
+                if theme::ghost_action_button(ui, true, Some(icon::LOCK), Some(PURPLE), "Encrypt", p)
                     .on_hover_text("Encrypt archive contents and filenames with AES-256")
                     .clicked()
                 {
                     app.open_encrypt_dialog();
                 }
 
-                if theme::action_button(
+                if theme::ghost_action_button(
                     ui,
                     has_target_archive,
                     Some(icon::CHECK),
                     Some(theme::GREEN),
                     "Test",
+                    p,
                 )
                 .on_hover_text("Verify archive integrity across CPU threads")
                 .clicked()
@@ -566,57 +556,28 @@ pub fn render_action_ribbon(ui: &mut Ui, ctx: &egui::Context, app: &mut ZipCatAp
                     app.delete_selected_in_active_pane();
                 }
 
-                if theme::action_button(ui, true, Some(icon::GLOBE), Some(GREEN), "Remote")
-                    .on_hover_text("Connect to SFTP / SSH / FTPS / FTP servers & Encrypted Vault")
+                ui.add_space(2.0);
+                let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
+                ui.painter().rect_filled(sep_rect, 0.0, p.border_surf);
+                ui.add_space(2.0);
+
+                if theme::ghost_action_button(ui, true, Some(icon::GLOBE), Some(GREEN), "Remote", p)
+                    .on_hover_text("Connect to SFTP / SSH / FTPS / FTP servers & Encrypted Vault (Ctrl+K)")
                     .clicked()
                 {
                     app.open_site_manager();
                 }
 
-                ui.add_space(3.0);
-                let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 20.0), Sense::hover());
-                ui.painter().rect_filled(sep_rect, 0.0, p.border_surf);
-                ui.add_space(3.0);
-
-                // Segmented [Single | Dual]
-                let (s_lbl, d_lbl) = if compact_ribbon {
-                    ("Single", "Dual")
-                } else {
-                    ("Single Pane", "Dual Pane")
-                };
-                egui::Frame::new()
-                    .fill(p.extreme_bg)
-                    .stroke(Stroke::new(1.0_f32, p.border_surf))
-                    .corner_radius(theme::CONTROL_RADIUS)
-                    .inner_margin(Margin::same(2))
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        if theme::segmented_option(ui, !app.prefs.dual_pane, s_lbl, p).clicked() {
-                            app.prefs.dual_pane = false;
-                            app.secondary_focused = false;
-                            app.prefs.save();
-                            app.sync_inspector();
-                        }
-                        if theme::segmented_option(ui, app.prefs.dual_pane, d_lbl, p).clicked() {
-                            app.prefs.dual_pane = true;
-                            app.prefs.save();
-                        }
-                    });
-
-                // Right side: Filter input + Transfers toggle + Inspector toggle
+                // Right side: Compact Pill Toggles (Inspector, Transfers, Dual Pane) + Recessed Filter Box
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 7.0;
+                    ui.spacing_mut().item_spacing.x = 6.0;
 
-                    if theme::action_button(
+                    if theme::pill_toggle_button(
                         ui,
-                        true,
-                        Some(icon::INSPECTOR),
-                        if app.prefs.show_inspector {
-                            Some(ACCENT)
-                        } else {
-                            None
-                        },
-                        if compact_ribbon { "Info" } else { "Inspector" },
+                        app.prefs.show_inspector,
+                        icon::INSPECTOR,
+                        if compact_ribbon { None } else { Some("Info") },
+                        p,
                     )
                     .on_hover_text("Toggle Entry Inspector & Quick Preview")
                     .clicked()
@@ -630,21 +591,19 @@ pub fn render_action_ribbon(ui: &mut Ui, ctx: &egui::Context, app: &mut ZipCatAp
 
                     let t_snap = app.net.transfers.snapshot();
                     let active_n = t_snap.active_count + t_snap.queued_count;
-                    let tx_lbl = if active_n > 0 {
-                        format!("Transfers ({active_n})")
+                    let tx_badge = if active_n > 0 {
+                        Some(format!("{active_n}"))
+                    } else if !compact_ribbon {
+                        Some("Transfers".to_owned())
                     } else {
-                        "Transfers".to_owned()
+                        None
                     };
-                    if theme::action_button(
+                    if theme::pill_toggle_button(
                         ui,
-                        true,
-                        Some(icon::TRANSFER),
-                        if active_n > 0 || app.prefs.show_transfer_drawer {
-                            Some(ACCENT)
-                        } else {
-                            None
-                        },
-                        &tx_lbl,
+                        active_n > 0 || app.prefs.show_transfer_drawer,
+                        icon::TRANSFER,
+                        tx_badge.as_deref(),
+                        p,
                     )
                     .on_hover_text("Toggle Real-Time Multi-Threaded Transfer Manager")
                     .clicked()
@@ -660,9 +619,27 @@ pub fn render_action_ribbon(ui: &mut Ui, ctx: &egui::Context, app: &mut ZipCatAp
                         app.prefs.save();
                     }
 
-                    let search_w = (ui.available_width() - 8.0).clamp(110.0, 210.0);
+                    if theme::pill_toggle_button(
+                        ui,
+                        app.prefs.dual_pane,
+                        icon::SPLIT,
+                        if compact_ribbon { None } else { Some("Dual") },
+                        p,
+                    )
+                    .on_hover_text("Toggle Dual-Pane Explorer (Local, Archive & Same-Server Remote)")
+                    .clicked()
+                    {
+                        app.prefs.dual_pane = !app.prefs.dual_pane;
+                        if !app.prefs.dual_pane {
+                            app.secondary_focused = false;
+                        }
+                        app.prefs.save();
+                        app.sync_inspector();
+                    }
+
+                    let search_w = (ui.available_width() - 8.0).clamp(120.0, 215.0);
                     ui.add_sized(
-                        [search_w, 30.0],
+                        [search_w, 28.0],
                         egui::TextEdit::singleline(&mut app.filter)
                             .id(Id::unique("ribbon_filter_input"))
                             .hint_text("Filter files…"),
@@ -672,10 +649,10 @@ pub fn render_action_ribbon(ui: &mut Ui, ctx: &egui::Context, app: &mut ZipCatAp
         });
 }
 
-/// Slim collapsible left sidebar (collapsed to `52px` by default; zero recent-file tracking).
+/// Slim collapsible left sidebar (collapsed to `46px` by default; zero recent-file tracking).
 pub fn render_sidebar(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
     let collapsed = app.prefs.sidebar_collapsed;
-    let width = if collapsed { 52.0 } else { 192.0 };
+    let width = if collapsed { 46.0 } else { 188.0 };
 
     egui::Panel::left("left_sidebar")
         .exact_size(width)

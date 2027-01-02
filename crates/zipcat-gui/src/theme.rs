@@ -7,18 +7,18 @@ use eframe::egui::{
 };
 
 pub const ACCENT: Color32 = Color32::from_rgb(249, 115, 22);
-pub const ACCENT_BTN: Color32 = Color32::from_rgb(153, 71, 31);
-pub const ACCENT_BTN_HOVER: Color32 = Color32::from_rgb(175, 83, 35);
-pub const ACCENT_BTN_ACTIVE: Color32 = Color32::from_rgb(132, 58, 25);
+pub const ACCENT_BTN: Color32 = Color32::from_rgb(194, 85, 26);
+pub const ACCENT_BTN_HOVER: Color32 = Color32::from_rgb(217, 98, 32);
+pub const ACCENT_BTN_ACTIVE: Color32 = Color32::from_rgb(168, 71, 20);
 
 pub const BLUE: Color32 = Color32::from_rgb(56, 139, 230);
-pub const PURPLE: Color32 = Color32::from_rgb(160, 108, 213);
+pub const PURPLE: Color32 = Color32::from_rgb(167, 139, 250);
 pub const GREEN: Color32 = Color32::from_rgb(63, 185, 80);
-pub const WARN: Color32 = Color32::from_rgb(230, 140, 40);
-pub const BAD: Color32 = Color32::from_rgb(220, 70, 70);
+pub const WARN: Color32 = Color32::from_rgb(245, 158, 11);
+pub const BAD: Color32 = Color32::from_rgb(239, 68, 68);
 
-pub const CONTROL_RADIUS: CornerRadius = CornerRadius::same(4);
-pub const SURFACE_RADIUS: CornerRadius = CornerRadius::same(8);
+pub const CONTROL_RADIUS: CornerRadius = CornerRadius::same(6);
+pub const SURFACE_RADIUS: CornerRadius = CornerRadius::same(9);
 
 pub const ICON_FONT: &str = "WindowsIcons";
 
@@ -52,6 +52,7 @@ pub mod icon {
     pub const TRANSFER: char = '\u{E8AB}';
     pub const EDIT: char = '\u{E70F}';
     pub const NEW_FOLDER: char = '\u{E8F4}';
+    pub const SPLIT: char = '\u{F57C}';
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -64,6 +65,7 @@ pub enum AppTheme {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
+    pub canvas_bg: Color32,
     pub titlebar_bg: Color32,
     pub panel_bg: Color32,
     pub window_bg: Color32,
@@ -106,69 +108,72 @@ impl AppTheme {
     pub fn palette(self) -> Palette {
         match self {
             Self::Dark => Palette {
-                titlebar_bg: Color32::from_rgb(0x1b, 0x1b, 0x1e),
-                panel_bg: Color32::from_rgb(0x16, 0x16, 0x18),
-                window_bg: Color32::from_rgb(0x1f, 0x1f, 0x23),
-                extreme_bg: Color32::from_rgb(0x11, 0x11, 0x14),
-                faint_bg: Color32::from_rgb(0x24, 0x24, 0x2a),
-                ctrl_bg: Color32::from_rgb(0x2a, 0x2a, 0x2f),
-                ctrl_hover: Color32::from_rgb(0x36, 0x36, 0x3d),
-                ctrl_active: Color32::from_rgb(0x2e, 0x24, 0x1e),
-                chip_bg: Color32::from_rgb(0x2a, 0x2a, 0x31),
-                border_surf: Color32::from_rgb(0x2f, 0x2f, 0x37),
-                border_ctrl: Color32::from_rgb(0x36, 0x36, 0x3f),
-                text_primary: Color32::from_rgb(0xee, 0xf0, 0xf4),
-                text_secondary: Color32::from_rgb(0xc4, 0xc8, 0xd2),
-                text_weak: Color32::from_rgb(0x9e, 0xa3, 0xae),
-                selection_bg: Color32::from_rgb(0x2f, 0x28, 0x23),
+                canvas_bg: Color32::from_rgb(0x0f, 0x0f, 0x12),
+                titlebar_bg: Color32::from_rgb(0x16, 0x16, 0x1a),
+                panel_bg: Color32::from_rgb(0x18, 0x18, 0x1c),
+                window_bg: Color32::from_rgb(0x1e, 0x1e, 0x24),
+                extreme_bg: Color32::from_rgb(0x14, 0x14, 0x18),
+                faint_bg: Color32::from_rgb(0x24, 0x24, 0x2b),
+                ctrl_bg: Color32::from_rgb(0x26, 0x26, 0x2e),
+                ctrl_hover: Color32::from_rgb(0x31, 0x31, 0x3b),
+                ctrl_active: Color32::from_rgb(0x2e, 0x22, 0x1b),
+                chip_bg: Color32::from_rgb(0x28, 0x28, 0x31),
+                border_surf: Color32::from_rgb(0x2a, 0x2a, 0x33),
+                border_ctrl: Color32::from_rgb(0x38, 0x38, 0x44),
+                text_primary: Color32::from_rgb(0xf0, 0xf2, 0xf6),
+                text_secondary: Color32::from_rgb(0xc2, 0xc6, 0xd1),
+                text_weak: Color32::from_rgb(0x86, 0x8b, 0x99),
+                selection_bg: Color32::from_rgba_unmultiplied(249, 115, 22, 34),
                 selection_text: Color32::WHITE,
-                input_bg: Color32::from_rgb(0x26, 0x26, 0x2b),
+                input_bg: Color32::from_rgb(0x14, 0x14, 0x18),
                 accent_text: Color32::from_rgb(0xff, 0x85, 0x2b),
-                row_hover: Color32::from_rgba_unmultiplied(255, 255, 255, 11),
+                row_hover: Color32::from_rgba_unmultiplied(255, 255, 255, 13),
                 heat_bg: Color32::from_rgba_unmultiplied(249, 115, 22, 36),
             },
             Self::Oled => Palette {
-                titlebar_bg: Color32::from_rgb(0x09, 0x09, 0x0b),
-                panel_bg: Color32::BLACK,
-                window_bg: Color32::BLACK,
-                extreme_bg: Color32::from_rgb(0x08, 0x08, 0x08),
-                faint_bg: Color32::from_rgb(0x0a, 0x0a, 0x0c),
-                ctrl_bg: Color32::from_rgb(0x10, 0x10, 0x12),
-                ctrl_hover: Color32::from_rgb(0x1b, 0x1b, 0x1f),
-                ctrl_active: Color32::from_rgb(0x26, 0x16, 0x0c),
-                chip_bg: Color32::from_rgb(0x18, 0x18, 0x1c),
-                border_surf: Color32::from_rgb(0x22, 0x22, 0x28),
-                border_ctrl: Color32::from_rgb(0x28, 0x28, 0x30),
-                text_primary: Color32::from_rgb(0xee, 0xee, 0xee),
-                text_secondary: Color32::from_rgb(0xc6, 0xc6, 0xcc),
-                text_weak: Color32::from_rgb(0x98, 0x98, 0xa0),
-                selection_bg: Color32::from_rgb(0x3d, 0x1f, 0x0f),
+                canvas_bg: Color32::BLACK,
+                titlebar_bg: Color32::from_rgb(0x06, 0x06, 0x08),
+                panel_bg: Color32::from_rgb(0x04, 0x04, 0x06),
+                window_bg: Color32::from_rgb(0x0b, 0x0b, 0x0e),
+                extreme_bg: Color32::from_rgb(0x07, 0x07, 0x09),
+                faint_bg: Color32::from_rgb(0x13, 0x13, 0x18),
+                ctrl_bg: Color32::from_rgb(0x12, 0x12, 0x16),
+                ctrl_hover: Color32::from_rgb(0x1d, 0x1d, 0x23),
+                ctrl_active: Color32::from_rgb(0x28, 0x17, 0x0d),
+                chip_bg: Color32::from_rgb(0x18, 0x18, 0x1e),
+                border_surf: Color32::from_rgb(0x1e, 0x1e, 0x26),
+                border_ctrl: Color32::from_rgb(0x2d, 0x2d, 0x38),
+                text_primary: Color32::from_rgb(0xf4, 0xf4, 0xf6),
+                text_secondary: Color32::from_rgb(0xc4, 0xc4, 0xcc),
+                text_weak: Color32::from_rgb(0x7e, 0x7e, 0x8a),
+                selection_bg: Color32::from_rgba_unmultiplied(249, 115, 22, 44),
                 selection_text: Color32::WHITE,
-                input_bg: Color32::from_rgb(0x08, 0x08, 0x0a),
+                input_bg: Color32::from_rgb(0x07, 0x07, 0x09),
                 accent_text: Color32::from_rgb(0xff, 0x85, 0x2b),
-                row_hover: Color32::from_rgba_unmultiplied(255, 255, 255, 14),
+                row_hover: Color32::from_rgba_unmultiplied(255, 255, 255, 15),
                 heat_bg: Color32::from_rgba_unmultiplied(249, 115, 22, 46),
             },
             Self::Light => Palette {
-                titlebar_bg: Color32::WHITE,
-                panel_bg: Color32::from_rgb(0xf3, 0xf3, 0xf3),
-                window_bg: Color32::from_rgb(0xfb, 0xfb, 0xfb),
-                extreme_bg: Color32::WHITE,
-                faint_bg: Color32::from_rgb(0xf5, 0xf5, 0xf7),
-                ctrl_bg: Color32::from_rgb(0xfd, 0xfd, 0xfd),
-                ctrl_hover: Color32::from_rgb(0xf0, 0xf0, 0xf2),
-                ctrl_active: Color32::from_rgb(0xe8, 0xe8, 0xec),
+                canvas_bg: Color32::from_rgb(0xec, 0xee, 0xf2),
+                titlebar_bg: Color32::from_rgb(0xf7, 0xf8, 0xfa),
+                panel_bg: Color32::from_rgb(0xf4, 0xf5, 0xf8),
+                window_bg: Color32::WHITE,
+                extreme_bg: Color32::from_rgb(0xf8, 0xf9, 0xfb),
+                faint_bg: Color32::from_rgb(0xf1, 0xf3, 0xf6),
+                ctrl_bg: Color32::WHITE,
+                ctrl_hover: Color32::from_rgb(0xee, 0xf0, 0xf4),
+                ctrl_active: Color32::from_rgb(0xe5, 0xe8, 0xee),
                 chip_bg: Color32::WHITE,
-                border_surf: Color32::from_rgb(0xe4, 0xe4, 0xe7),
-                border_ctrl: Color32::from_rgb(0xda, 0xdd, 0xe4),
-                text_primary: Color32::from_rgb(0x24, 0x24, 0x24),
-                text_secondary: Color32::from_rgb(0x3f, 0x3f, 0x46),
-                text_weak: Color32::from_rgb(0x66, 0x66, 0x6e),
-                selection_bg: Color32::from_rgb(0xff, 0xf1, 0xe4),
-                selection_text: Color32::from_rgb(0x23, 0x26, 0x2d),
+                border_surf: Color32::from_rgb(0xdf, 0xe2, 0xe8),
+                border_ctrl: Color32::from_rgb(0xcb, 0xd0, 0xda),
+                text_primary: Color32::from_rgb(0x1c, 0x1f, 0x26),
+                text_secondary: Color32::from_rgb(0x43, 0x49, 0x57),
+                text_weak: Color32::from_rgb(0x71, 0x78, 0x88),
+                selection_bg: Color32::from_rgba_unmultiplied(234, 88, 12, 28),
+                selection_text: Color32::from_rgb(0x1c, 0x1f, 0x26),
                 input_bg: Color32::WHITE,
-                accent_text: Color32::from_rgb(0x9d, 0x43, 0x14),
-                row_hover: Color32::from_rgba_unmultiplied(0, 0, 0, 9),
+                accent_text: Color32::from_rgb(0xc2, 0x41, 0x0c),
+                row_hover: Color32::from_rgba_unmultiplied(0, 0, 0, 10),
                 heat_bg: Color32::from_rgba_unmultiplied(249, 115, 22, 34),
             },
         }
@@ -378,6 +383,7 @@ pub fn primary_button(
 }
 
 /// Standard 30px ribbon action button with optional Fluent icon.
+#[allow(dead_code)]
 pub fn action_button(
     ui: &mut Ui,
     enabled: bool,
@@ -424,7 +430,141 @@ pub fn action_button(
     )
 }
 
-/// Danger ribbon button (turns red on hover).
+/// Frameless ghost ribbon button (Obsidian Studio style — transparent until hover).
+pub fn ghost_action_button(
+    ui: &mut Ui,
+    enabled: bool,
+    glyph: Option<char>,
+    icon_color: Option<Color32>,
+    label: &str,
+    p: &Palette,
+) -> Response {
+    let has_icons = has_icon_font(ui);
+    ui.scope(|ui| {
+        let v = ui.visuals_mut();
+        v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        v.widgets.inactive.bg_fill = Color32::TRANSPARENT;
+        v.widgets.inactive.bg_stroke = Stroke::NONE;
+        v.widgets.hovered.weak_bg_fill = p.row_hover;
+        v.widgets.hovered.bg_fill = p.row_hover;
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.border_surf);
+        v.widgets.active.weak_bg_fill = p.ctrl_active;
+        v.widgets.active.bg_fill = p.ctrl_active;
+        v.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT.gamma_multiply(0.5));
+
+        let fg = if enabled {
+            p.text_secondary
+        } else {
+            p.text_weak.gamma_multiply(0.6)
+        };
+        let mut job = egui::text::LayoutJob::default();
+        if let Some(g) = glyph
+            && has_icons
+        {
+            job.append(
+                &format!("{g}  "),
+                0.0,
+                egui::TextFormat {
+                    font_id: FontId::new(12.2, FontFamily::Name(ICON_FONT.into())),
+                    color: if enabled {
+                        icon_color.unwrap_or(fg)
+                    } else {
+                        fg
+                    },
+                    ..Default::default()
+                },
+            );
+        }
+        job.append(
+            label,
+            0.0,
+            egui::TextFormat {
+                font_id: FontId::proportional(12.3),
+                color: fg,
+                ..Default::default()
+            },
+        );
+        ui.add_enabled(
+            enabled,
+            egui::Button::new(job)
+                .corner_radius(CONTROL_RADIUS)
+                .min_size(Vec2::new(0.0, 28.0)),
+        )
+    })
+    .inner
+}
+
+/// Compact pill toggle button (used for Dual Pane, Transfers, and Inspector in Obsidian Studio).
+pub fn pill_toggle_button(
+    ui: &mut Ui,
+    active: bool,
+    glyph: char,
+    badge: Option<&str>,
+    p: &Palette,
+) -> Response {
+    let has_icons = has_icon_font(ui);
+    ui.scope(|ui| {
+        let v = ui.visuals_mut();
+        let fill = if active {
+            ACCENT.gamma_multiply(0.16)
+        } else {
+            Color32::TRANSPARENT
+        };
+        let stroke = if active {
+            Stroke::new(1.0_f32, ACCENT.gamma_multiply(0.55))
+        } else {
+            Stroke::new(1.0_f32, p.border_surf)
+        };
+        v.widgets.inactive.weak_bg_fill = fill;
+        v.widgets.inactive.bg_fill = fill;
+        v.widgets.inactive.bg_stroke = stroke;
+        v.widgets.hovered.weak_bg_fill = if active {
+            ACCENT.gamma_multiply(0.22)
+        } else {
+            p.row_hover
+        };
+        v.widgets.hovered.bg_fill = v.widgets.hovered.weak_bg_fill;
+        v.widgets.hovered.bg_stroke = if active {
+            Stroke::new(1.0_f32, ACCENT)
+        } else {
+            Stroke::new(1.0_f32, p.border_ctrl)
+        };
+
+        let fg = if active { ACCENT } else { p.text_secondary };
+        let mut job = egui::text::LayoutJob::default();
+        if has_icons {
+            job.append(
+                &glyph.to_string(),
+                0.0,
+                egui::TextFormat {
+                    font_id: FontId::new(12.5, FontFamily::Name(ICON_FONT.into())),
+                    color: fg,
+                    ..Default::default()
+                },
+            );
+        }
+        if let Some(txt) = badge {
+            let prefix = if has_icons { " " } else { "" };
+            job.append(
+                &format!("{prefix}{txt}"),
+                0.0,
+                egui::TextFormat {
+                    font_id: FontId::proportional(11.6),
+                    color: fg,
+                    ..Default::default()
+                },
+            );
+        }
+        ui.add(
+            egui::Button::new(job)
+                .corner_radius(CONTROL_RADIUS)
+                .min_size(Vec2::new(28.0, 28.0)),
+        )
+    })
+    .inner
+}
+
+/// Danger ghost ribbon button (turns red on hover).
 pub fn danger_button(
     ui: &mut Ui,
     enabled: bool,
@@ -432,16 +572,15 @@ pub fn danger_button(
     label: &str,
     p: &Palette,
 ) -> Response {
-    let resp = action_button(ui, enabled, glyph, Some(BAD), label);
+    let resp = ghost_action_button(ui, enabled, glyph, Some(BAD), label, p);
     if enabled && resp.hovered() {
         ui.painter().rect_stroke(
             resp.rect,
             CONTROL_RADIUS,
-            Stroke::new(1.0_f32, BAD),
+            Stroke::new(1.0_f32, BAD.gamma_multiply(0.7)),
             StrokeKind::Inside,
         );
     }
-    let _ = p;
     resp
 }
 

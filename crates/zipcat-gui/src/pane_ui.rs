@@ -78,8 +78,8 @@ pub fn render_workspace(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
     egui::CentralPanel::default()
         .frame(
             egui::Frame::new()
-                .fill(p.panel_bg)
-                .inner_margin(Margin::symmetric(14, 12)),
+                .fill(p.canvas_bg)
+                .inner_margin(Margin::symmetric(10, 10)),
         )
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
@@ -537,44 +537,103 @@ fn render_job_banner(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
 
     egui::Frame::new()
         .fill(p.window_bg)
-        .stroke(Stroke::new(1.0_f32, ACCENT))
+        .stroke(Stroke::new(1.0_f32, ACCENT.gamma_multiply(0.85)))
         .corner_radius(theme::SURFACE_RADIUS)
-        .inner_margin(Margin::symmetric(14, 9))
+        .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
+                theme::status_dot(ui, ACCENT);
                 ui.label(
                     RichText::new(&job.title)
                         .size(12.5)
                         .strong()
                         .color(p.text_primary),
                 );
+                if !snap.phase.is_empty() {
+                    ui.label(RichText::new(format!("· {}", snap.phase)).size(11.8).color(p.text_weak));
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.small_button("Cancel").clicked() {
                         cancel_clicked = true;
                     }
                     ui.add_space(8.0);
-                    let stats = if snap.mib_per_sec > 0.1 {
-                        format!("{:.0}% · {:.0} MiB/s", snap.fraction * 100.0, snap.mib_per_sec)
+                    let mut parts = Vec::new();
+                    if snap.bytes_total > 0 {
+                        parts.push(format!("{:.1}%", snap.fraction * 100.0));
+                        parts.push(format!(
+                            "{} / {}",
+                            format_bytes(snap.bytes_done),
+                            format_bytes(snap.bytes_total)
+                        ));
+                    } else if snap.items_total > 0 {
+                        parts.push(format!("{:.0}%", snap.fraction * 100.0));
                     } else {
-                        format!("{:.0}%", snap.fraction * 100.0)
-                    };
-                    ui.label(RichText::new(stats).size(12.0).color(p.text_secondary));
+                        parts.push("Working…".to_owned());
+                    }
+                    if snap.mib_per_sec > 0.05 {
+                        parts.push(format!("{:.1} MiB/s", snap.mib_per_sec));
+                    }
+                    if let Some(eta) = snap.eta_seconds {
+                        let eta_s = if eta >= 3600 {
+                            format!("{:02}:{:02}:{:02}", eta / 3600, (eta % 3600) / 60, eta % 60)
+                        } else {
+                            format!("{:02}:{:02}", eta / 60, eta % 60)
+                        };
+                        parts.push(format!("ETA {eta_s}"));
+                    }
+                    if snap.items_total > 0 {
+                        parts.push(format!("{}/{} files", snap.items_done, snap.items_total));
+                    }
+                    ui.label(
+                        RichText::new(parts.join(" · "))
+                            .monospace()
+                            .size(11.5)
+                            .color(p.text_secondary),
+                    );
                 });
             });
 
-            ui.add_space(4.0);
+            if !snap.current_item.is_empty() {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&snap.current_item)
+                            .monospace()
+                            .size(11.0)
+                            .color(p.text_weak),
+                    )
+                    .truncate(),
+                );
+            }
+
+            ui.add_space(5.0);
             let (track_rect, _) =
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), Sense::hover());
             ui.painter()
                 .rect_filled(track_rect, CornerRadius::same(3), p.extreme_bg);
-            let fill_w = (track_rect.width() * snap.fraction.clamp(0.03, 1.0)).max(6.0);
-            let fill_rect = Rect::from_min_size(track_rect.min, Vec2::new(fill_w, 6.0));
-            ui.painter()
-                .rect_filled(fill_rect, CornerRadius::same(3), ACCENT);
-            let inner_grad = Rect::from_min_size(track_rect.min, Vec2::new(fill_w * 0.45, 6.0));
-            ui.painter()
-                .rect_filled(inner_grad, CornerRadius::same(3), ACCENT_BTN);
+            if snap.bytes_total == 0 && snap.items_total == 0 {
+                // Smooth animated indeterminate shimmer during initial file scan / header read
+                let t = (ui.ctx().input(|i| i.time) * 0.85).fract() as f32;
+                let seg_w = (track_rect.width() * 0.28).max(36.0);
+                let start_x = track_rect.left() - seg_w + (track_rect.width() + seg_w) * t;
+                let clipped = Rect::from_min_max(
+                    Pos2::new(start_x.max(track_rect.left()), track_rect.top()),
+                    Pos2::new((start_x + seg_w).min(track_rect.right()), track_rect.bottom()),
+                );
+                if clipped.width() > 1.0 {
+                    ui.painter()
+                        .rect_filled(clipped, CornerRadius::same(3), ACCENT);
+                }
+            } else {
+                let fill_w = (track_rect.width() * snap.fraction.clamp(0.02, 1.0)).max(6.0);
+                let fill_rect = Rect::from_min_size(track_rect.min, Vec2::new(fill_w, 6.0));
+                ui.painter()
+                    .rect_filled(fill_rect, CornerRadius::same(3), ACCENT);
+                let inner_grad =
+                    Rect::from_min_size(track_rect.min, Vec2::new(fill_w * 0.45, 6.0));
+                ui.painter()
+                    .rect_filled(inner_grad, CornerRadius::same(3), ACCENT_BTN);
+            }
         });
 
     if cancel_clicked && let Some(job) = &app.job {
@@ -2627,10 +2686,17 @@ fn draw_row_name(
         );
     }
 
-    if !selected && resp.hovered() {
+    if selected {
+        let bar = Rect::from_min_max(
+            Pos2::new(full.left(), full.top() + 3.0),
+            Pos2::new(full.left() + 2.5, full.bottom() - 3.0),
+        );
+        ui.painter()
+            .rect_filled(bar, CornerRadius::same(1), ACCENT);
+    } else if resp.hovered() {
         ui.painter().rect_filled(
             full.shrink2(Vec2::new(2.0, 2.0)),
-            CornerRadius::same(3),
+            CornerRadius::same(4),
             p.row_hover,
         );
     }
