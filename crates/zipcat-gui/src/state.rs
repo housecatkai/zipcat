@@ -1365,6 +1365,7 @@ pub struct Toast {
 
 pub struct ZipCatApp {
     pub prefs: UserPreferences,
+    pub hwnd: isize,
     pub hwnd_subclassed: bool,
     pub shell_registered: bool,
     pub is_default_handler: bool,
@@ -1423,6 +1424,7 @@ impl ZipCatApp {
 
         let mut app = Self {
             prefs,
+            hwnd: 0,
             hwnd_subclassed: false,
             shell_registered: zipcat_sys::is_shell_extension_registered(),
             is_default_handler: zipcat_sys::is_default_archive_handler(),
@@ -3264,8 +3266,11 @@ impl ZipCatApp {
         };
         let is_virtual = matches!(source, zipcat_sys::OutboundDragSource::VirtualItems { .. });
         self.suppress_self_drop_until = Some(Instant::now() + Duration::from_secs(2));
-        let outcome = zipcat_sys::start_outbound_drag(source);
+        let outcome = zipcat_sys::start_outbound_drag(self.hwnd, source);
         self.suppress_self_drop_until = Some(Instant::now() + Duration::from_millis(500));
+
+        // Clear any residual egui dragged/focused widget state after the modal OLE loop
+        ctx.stop_dragging();
 
         match outcome {
             zipcat_sys::DragOutcome::Moved => {

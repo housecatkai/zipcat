@@ -127,10 +127,13 @@ mod win_ole {
         CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE, DoDragDrop,
         OleInitialize, OleUninitialize,
     };
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, ReleaseCapture, VK_LBUTTON,
+    };
     use windows_sys::Win32::UI::Shell::{
         FD_ATTRIBUTES, FD_FILESIZE, FD_PROGRESSUI, FILEDESCRIPTORW, SHCreateStreamOnFileEx,
     };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_LBUTTONUP};
     use windows_sys::core::{GUID, HRESULT};
 
     use super::{
@@ -1013,8 +1016,18 @@ mod win_ole {
         OLE_E_ADVISENOTSUPPORTED
     }
 
-    /// Execute a native Windows OLE `DoDragDrop` session.
-    pub fn run_do_drag_drop(source: OutboundDragSource) -> DragOutcome {
+    pub fn primary_mouse_down() -> bool {
+        // SAFETY: `GetAsyncKeyState(VK_LBUTTON)` queries the physical primary mouse button state.
+        unsafe { (GetAsyncKeyState(i32::from(VK_LBUTTON)) as u16 & 0x8000) != 0 }
+    }
+
+    /// Execute a native Windows OLE `DoDragDrop` session and synthesize `WM_LBUTTONUP` to `hwnd`
+    /// afterward so `winit`/`egui` cleanly release pointer-drag state even when OLE consumed the
+    /// real mouse-up message.
+    pub fn run_do_drag_drop(raw_hwnd: isize, source: OutboundDragSource) -> DragOutcome {
+        if !primary_mouse_down() {
+            return DragOutcome::Cancelled;
+        }
         let cf_fgd_w = {
             let w = wide_null("FileGroupDescriptorW");
             // SAFETY: `w` is NUL-terminated UTF-16.
@@ -1102,6 +1115,17 @@ mod win_ole {
             if ole_inited {
                 OleUninitialize();
             }
+            // OLE's modal `DoDragDrop` loop consumes the physical `WM_LBUTTONUP` message, so
+            // `winit`/`egui` would otherwise keep `primary_down = true` and re-trigger dragging
+            // on the next frame. Post a clean `WM_LBUTTONUP` to our window to reset input state.
+            if raw_hwnd != 0 {
+                let _ = PostMessageW(
+                    raw_hwnd as windows_sys::Win32::Foundation::HWND,
+                    WM_LBUTTONUP,
+                    0,
+                    0,
+                );
+            }
         }
 
         if hr == DRAGDROP_S_DROP {
@@ -1120,14 +1144,25 @@ mod win_ole {
     }
 }
 
-/// Start a native Windows OLE outbound drag-and-drop operation into Windows Explorer or other apps.
+/// Returns `true` if the physical primary mouse button is currently held down.
 #[cfg(windows)]
-pub fn start_outbound_drag(source: OutboundDragSource) -> DragOutcome {
-    win_ole::run_do_drag_drop(source)
+pub fn is_primary_mouse_down() -> bool {
+    win_ole::primary_mouse_down()
 }
 
 #[cfg(not(windows))]
-pub fn start_outbound_drag(_source: OutboundDragSource) -> DragOutcome {
+pub fn is_primary_mouse_down() -> bool {
+    false
+}
+
+/// Start a native Windows OLE outbound drag-and-drop operation into Windows Explorer or other apps.
+#[cfg(windows)]
+pub fn start_outbound_drag(raw_hwnd: isize, source: OutboundDragSource) -> DragOutcome {
+    win_ole::run_do_drag_drop(raw_hwnd, source)
+}
+
+#[cfg(not(windows))]
+pub fn start_outbound_drag(_raw_hwnd: isize, _source: OutboundDragSource) -> DragOutcome {
     DragOutcome::Cancelled
 }
 

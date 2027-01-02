@@ -91,14 +91,15 @@ fn install_panic_diagnostic_hook() {
     }));
 }
 
-fn try_install_hwnd_subclass(handle_src: &impl raw_window_handle::HasWindowHandle) -> bool {
+fn try_install_hwnd_subclass(handle_src: &impl raw_window_handle::HasWindowHandle) -> Option<isize> {
     if let Ok(wh) = handle_src.window_handle()
         && let RawWindowHandle::Win32(h) = wh.as_raw()
     {
-        zipcat_sys::install_window_subclass(h.hwnd.get());
-        return true;
+        let raw = h.hwnd.get();
+        zipcat_sys::install_window_subclass(raw);
+        return Some(raw);
     }
-    false
+    None
 }
 
 fn main() -> eframe::Result {
@@ -127,7 +128,10 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             theme::install_windows_fonts(&cc.egui_ctx);
             let mut app = ZipCatApp::new(launch);
-            app.hwnd_subclassed = try_install_hwnd_subclass(cc);
+            if let Some(raw) = try_install_hwnd_subclass(cc) {
+                app.hwnd = raw;
+                app.hwnd_subclassed = true;
+            }
             app.prefs.theme.apply(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
@@ -136,8 +140,11 @@ fn main() -> eframe::Result {
 
 impl eframe::App for ZipCatApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        if !self.hwnd_subclassed {
-            self.hwnd_subclassed = try_install_hwnd_subclass(frame);
+        if !self.hwnd_subclassed
+            && let Some(raw) = try_install_hwnd_subclass(frame)
+        {
+            self.hwnd = raw;
+            self.hwnd_subclassed = true;
         }
 
         let ctx = ui.ctx().clone();

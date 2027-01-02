@@ -2678,6 +2678,9 @@ fn apply_table_state_mutations(
 }
 
 fn drag_threshold_exceeded(resp: &egui::Response, ui: &Ui) -> bool {
+    if !zipcat_sys::is_primary_mouse_down() {
+        return false;
+    }
     resp.dragged_by(egui::PointerButton::Primary)
         && ui.input(|i| {
             i.pointer

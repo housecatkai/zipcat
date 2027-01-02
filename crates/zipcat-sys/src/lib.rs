@@ -9,7 +9,7 @@ use std::path::Path;
 pub mod drag_out;
 pub use drag_out::{
     DragOutcome, OutboundDragSource, VirtualDragItem, cleanup_stale_drag_temp_dirs,
-    create_ephemeral_drag_dir, start_outbound_drag,
+    create_ephemeral_drag_dir, is_primary_mouse_down, start_outbound_drag,
 };
 
 /// CLSID of the ZipCat `IContextMenu` Shell Extension (`zipcat_shell.dll`).

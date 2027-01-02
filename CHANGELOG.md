@@ -2,6 +2,11 @@
 
 All notable changes to **ZipCat** will be documented in this file.
 
+## [1.3.1]
+
+### Fixed
+- **Outbound Drag Release Inside ZipCat**: Posted a synthetic `WM_LBUTTONUP` to ZipCat's `HWND`, called `ctx.memory_mut(|m| m.stop_dragging())` after `DoDragDrop` completes, and gated drag initiation on live `GetAsyncKeyState(VK_LBUTTON)` so releasing a dragged item inside ZipCat immediately lets go instead of leaving `winit`/`egui` stuck in a held-button drag state.
+
 ## [1.3.0]
 
 ### Added
