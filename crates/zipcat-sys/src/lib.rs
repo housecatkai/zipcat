@@ -17,7 +17,10 @@ pub use drag_out::{
     create_ephemeral_drag_dir, is_primary_mouse_down, start_outbound_drag,
 };
 pub use magnet_ipc::{
-    is_download_ipc_argument, is_magnet_handler_registered, register_magnet_handler,
+    SINGLE_INSTANCE_MUTEX_NAME, SingleInstanceGuard, acquire_single_instance_lock,
+    ensure_magnet_handler_synced, ensure_magnet_handler_synced_for_exe,
+    forward_to_running_instance_with_retry, is_download_ipc_argument,
+    is_magnet_handler_registered, register_magnet_handler, register_magnet_handler_silent,
     single_instance_pipe_name, spawn_ipc_listener, try_forward_to_running_instance,
     unregister_magnet_handler,
 };
@@ -55,13 +58,124 @@ pub const SUPPORTED_EXTENSIONS: [&str; 10] = [
     ".7z", ".zip", ".tar", ".gz", ".tgz", ".zst", ".tzst", ".jar", ".apk", ".epub",
 ];
 
-/// Result of registering ZipCat as the default archive handler.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Encrypted container extensions supported by the ZipCat Encryption System.
+pub const CONTAINER_EXTENSIONS: [&str; 2] = [".hc", ".tc"];
+
+/// Result of registering ZipCat as the default archive/container/magnet handler.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefaultHandlerResult {
     /// `true` if Windows had a pre-existing `UserChoice` lock on one or more extensions (like `.zip`)
-    /// and Windows Settings (`ms-settings:defaultapps?registeredAppUser=ZipCat`) was opened so the
-    /// user can confirm with one click.
+    /// and Windows Settings (`ms-settings:defaultapps?registeredAppUser=ZipCat`) was opened directly
+    /// (via `ShellExecuteW`, never spawning File Explorer) so the user can confirm.
     pub opened_system_default_apps: bool,
+    /// Specific extensions/protocols currently held by another app's `UserChoice` lock (empty when
+    /// 100% of associations took effect immediately in one click).
+    pub locked_extensions: Vec<&'static str>,
+}
+
+/// Launch the Windows Settings app (`SystemSettings.exe`) directly to **Apps → Default apps → ZipCat**
+/// using `ShellExecuteW("open", "ms-settings:defaultapps?...")` so `explorer.exe` is never spawned.
+#[cfg(windows)]
+pub fn open_windows_default_apps_for_zipcat() -> bool {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let uri = if read_reg_sz(
+        HKEY_CURRENT_USER,
+        "Software\\RegisteredApplications",
+        Some("ZipCat"),
+    )
+    .is_some()
+    {
+        "ms-settings:defaultapps?registeredAppUser=ZipCat"
+    } else if read_reg_sz(
+        HKEY_LOCAL_MACHINE,
+        "Software\\RegisteredApplications",
+        Some("ZipCat"),
+    )
+    .is_some()
+    {
+        "ms-settings:defaultapps?registeredAppMachine=ZipCat"
+    } else {
+        "ms-settings:defaultapps"
+    };
+
+    let verb_w = wide_null("open");
+    let uri_w = wide_null(uri);
+    // SAFETY: `verb_w` and `uri_w` are NUL-terminated UTF-16 strings; `ShellExecuteW` dispatches
+    // the `ms-settings:` protocol directly to `SystemSettings.exe` without opening File Explorer.
+    let rc = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb_w.as_ptr(),
+            uri_w.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+    rc > 32
+}
+
+#[cfg(not(windows))]
+pub fn open_windows_default_apps_for_zipcat() -> bool {
+    false
+}
+
+/// Returns the list of ZipCat archive/container/downloader extensions or protocols currently held
+/// by a foreign Windows `UserChoice` lock (e.g. `.zip` locked to `CompressedFolder`).
+#[cfg(windows)]
+pub fn locked_default_associations() -> Vec<&'static str> {
+    use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
+
+    let mut locked = Vec::new();
+    for ext in SUPPORTED_EXTENSIONS {
+        if let Some(prog_id) = read_reg_sz(
+            HKEY_CURRENT_USER,
+            &format!(
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{ext}\\UserChoice"
+            ),
+            Some("ProgId"),
+        ) && prog_id != "ZipCat.Archive"
+        {
+            locked.push(ext);
+        }
+    }
+    for ext in CONTAINER_EXTENSIONS {
+        if let Some(prog_id) = read_reg_sz(
+            HKEY_CURRENT_USER,
+            &format!(
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{ext}\\UserChoice"
+            ),
+            Some("ProgId"),
+        ) && prog_id != "ZipCat.Container"
+        {
+            locked.push(ext);
+        }
+    }
+    if let Some(prog_id) = read_reg_sz(
+        HKEY_CURRENT_USER,
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.torrent\\UserChoice",
+        Some("ProgId"),
+    ) && prog_id != "ZipCat.Torrent"
+    {
+        locked.push(".torrent");
+    }
+    if let Some(prog_id) = read_reg_sz(
+        HKEY_CURRENT_USER,
+        "Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\magnet\\UserChoice",
+        Some("ProgId"),
+    ) && prog_id != "ZipCat.Magnet"
+    {
+        locked.push("magnet");
+    }
+    locked
+}
+
+#[cfg(not(windows))]
+pub fn locked_default_associations() -> Vec<&'static str> {
+    Vec::new()
 }
 
 /// Reads the NTFS `Zone.Identifier` Alternate Data Stream from `source` (if present)
@@ -448,28 +562,44 @@ pub fn is_shell_extension_registered() -> bool {
     false
 }
 
-/// Check whether ZipCat is already registered as the user's default archive handler.
+/// Check whether ZipCat is already registered as the user's default archive handler for primary formats (`.7z` & `.zip`).
 #[cfg(windows)]
 pub fn is_default_archive_handler() -> bool {
     use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
 
-    // Check primary `.7z` class association or `UserChoice` ProgId
-    let sevenz_choice = read_reg_sz(
+    let registered = read_reg_sz(
         HKEY_CURRENT_USER,
-        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.7z\\UserChoice",
-        Some("ProgId"),
-    );
-    if sevenz_choice.as_deref() == Some("ZipCat.Archive") {
-        return true;
+        "Software\\RegisteredApplications",
+        Some("ZipCat"),
+    )
+    .is_some();
+    if !registered {
+        return false;
     }
-    let sevenz_cls = read_reg_sz(HKEY_CURRENT_USER, "Software\\Classes\\.7z", None);
-    sevenz_cls.as_deref() == Some("ZipCat.Archive")
-        && read_reg_sz(
+
+    for primary_ext in [".7z", ".zip"] {
+        if let Some(choice) = read_reg_sz(
             HKEY_CURRENT_USER,
-            "Software\\RegisteredApplications",
-            Some("ZipCat"),
+            &format!(
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{primary_ext}\\UserChoice"
+            ),
+            Some("ProgId"),
+        ) {
+            if choice != "ZipCat.Archive" {
+                return false;
+            }
+        } else if read_reg_sz(
+            HKEY_CURRENT_USER,
+            &format!("Software\\Classes\\{primary_ext}"),
+            None,
         )
-        .is_some()
+        .as_deref()
+            != Some("ZipCat.Archive")
+        {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(not(windows))]
@@ -478,12 +608,16 @@ pub fn is_default_archive_handler() -> bool {
 }
 
 /// One-click registration of ZipCat as the default handler for all supported archive formats,
-/// assigning the custom **Zipped Folder** filetype icon (`"zipcat.exe",1`).
+/// encrypted containers (`.hc`, `.tc`), `.torrent` files, and `magnet:` links, assigning the
+/// custom **Zipped Folder** filetype icon (`"zipcat.exe",1`) and opening Windows Settings
+/// (`SystemSettings.exe`, never File Explorer) directly to ZipCat's Default Apps page if any
+/// format is currently locked by Windows `UserChoice`.
 #[cfg(windows)]
 pub fn set_default_archive_handler(exe_path: &Path) -> std::io::Result<DefaultHandlerResult> {
     use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
 
     register_prog_id_and_capabilities(exe_path)?;
+    let _ = register_magnet_handler_silent(exe_path);
 
     for ext in SUPPORTED_EXTENSIONS {
         set_reg_sz(
@@ -498,36 +632,51 @@ pub fn set_default_archive_handler(exe_path: &Path) -> std::io::Result<DefaultHa
             Some("ZipCat.Archive"),
             "",
         )?;
+        let _ = set_reg_sz(
+            HKEY_CURRENT_USER,
+            &format!(
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{ext}\\OpenWithProgids"
+            ),
+            Some("ZipCat.Archive"),
+            "",
+        );
+    }
+
+    for ext in CONTAINER_EXTENSIONS {
+        set_reg_sz(
+            HKEY_CURRENT_USER,
+            &format!("Software\\Classes\\{ext}"),
+            None,
+            "ZipCat.Container",
+        )?;
+        set_reg_sz(
+            HKEY_CURRENT_USER,
+            &format!("Software\\Classes\\{ext}\\OpenWithProgids"),
+            Some("ZipCat.Container"),
+            "",
+        )?;
+        let _ = set_reg_sz(
+            HKEY_CURRENT_USER,
+            &format!(
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{ext}\\OpenWithProgids"
+            ),
+            Some("ZipCat.Container"),
+            "",
+        );
     }
 
     notify_shell_assoc_changed();
 
-    // Check if Windows `UserChoice` hash guard holds `.zip` or `.7z` to a different handler
-    // (such as Windows' built-in `CompressedFolder` on `.zip`). If so, launch the official
-    // Windows Default Apps page pre-filtered directly to `ZipCat` so the user can confirm in 1 click.
-    let mut has_foreign_user_choice = false;
-    for primary_ext in [".zip", ".7z"] {
-        if let Some(prog_id) = read_reg_sz(
-            HKEY_CURRENT_USER,
-            &format!(
-                "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{primary_ext}\\UserChoice"
-            ),
-            Some("ProgId"),
-        ) && prog_id != "ZipCat.Archive"
-        {
-            has_foreign_user_choice = true;
-            break;
-        }
-    }
-
-    if has_foreign_user_choice {
-        let _ = std::process::Command::new("explorer.exe")
-            .arg("ms-settings:defaultapps?registeredAppUser=ZipCat")
-            .spawn();
-    }
+    let locked = locked_default_associations();
+    let opened = if !locked.is_empty() {
+        open_windows_default_apps_for_zipcat()
+    } else {
+        false
+    };
 
     Ok(DefaultHandlerResult {
-        opened_system_default_apps: has_foreign_user_choice,
+        opened_system_default_apps: opened,
+        locked_extensions: locked,
     })
 }
 
@@ -535,6 +684,7 @@ pub fn set_default_archive_handler(exe_path: &Path) -> std::io::Result<DefaultHa
 pub fn set_default_archive_handler(_exe_path: &Path) -> std::io::Result<DefaultHandlerResult> {
     Ok(DefaultHandlerResult {
         opened_system_default_apps: false,
+        locked_extensions: Vec::new(),
     })
 }
 
@@ -542,7 +692,7 @@ pub fn set_default_archive_handler(_exe_path: &Path) -> std::io::Result<DefaultH
 fn register_prog_id_and_capabilities(exe_path: &Path) -> std::io::Result<()> {
     use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
 
-    // Prefer `"zipcat.exe",1` (embedded custom Zipped Folder archive icon), or sibling `zipcat-archive.ico` if present.
+    // Prefer `"zipcat.exe",1` (embedded custom Zipped Folder archive icon), and `"zipcat.exe",0` for app icon.
     let archive_icon_spec = format!("\"{}\",1", exe_path.display());
     let app_icon_spec = format!("\"{}\",0", exe_path.display());
     let open_cmd = format!("\"{}\" \"%1\"", exe_path.display());
@@ -581,6 +731,45 @@ fn register_prog_id_and_capabilities(exe_path: &Path) -> std::io::Result<()> {
         &open_cmd,
     )?;
 
+    // 1b. ProgID `ZipCat.Container` for `.hc` / `.tc` encrypted containers
+    let container_prog = "Software\\Classes\\ZipCat.Container";
+    set_reg_sz(
+        HKEY_CURRENT_USER,
+        container_prog,
+        None,
+        "ZipCat Encrypted Container",
+    )?;
+    set_reg_sz(
+        HKEY_CURRENT_USER,
+        container_prog,
+        Some("FriendlyTypeName"),
+        "ZipCat Encrypted Container",
+    )?;
+    set_reg_sz(
+        HKEY_CURRENT_USER,
+        &format!("{container_prog}\\DefaultIcon"),
+        None,
+        &archive_icon_spec,
+    )?;
+    set_reg_sz(
+        HKEY_CURRENT_USER,
+        &format!("{container_prog}\\shell\\open"),
+        None,
+        "Open with ZipCat",
+    )?;
+    set_reg_sz(
+        HKEY_CURRENT_USER,
+        &format!("{container_prog}\\shell\\open"),
+        Some("Icon"),
+        &app_icon_spec,
+    )?;
+    set_reg_sz(
+        HKEY_CURRENT_USER,
+        &format!("{container_prog}\\shell\\open\\command"),
+        None,
+        &open_cmd,
+    )?;
+
     // 2. `Applications\zipcat.exe` registration
     let app_key = "Software\\Classes\\Applications\\zipcat.exe";
     set_reg_sz(
@@ -609,6 +798,20 @@ fn register_prog_id_and_capabilities(exe_path: &Path) -> std::io::Result<()> {
             "",
         )?;
     }
+    for ext in CONTAINER_EXTENSIONS {
+        set_reg_sz(
+            HKEY_CURRENT_USER,
+            &format!("{app_key}\\SupportedTypes"),
+            Some(ext),
+            "",
+        )?;
+    }
+    set_reg_sz(
+        HKEY_CURRENT_USER,
+        &format!("{app_key}\\SupportedTypes"),
+        Some(".torrent"),
+        "",
+    )?;
 
     // 3. Windows Default Apps `Capabilities` & `RegisteredApplications`
     let cap_key = "Software\\Housecat\\ZipCat\\Capabilities";
@@ -622,7 +825,7 @@ fn register_prog_id_and_capabilities(exe_path: &Path) -> std::io::Result<()> {
         HKEY_CURRENT_USER,
         cap_key,
         Some("ApplicationDescription"),
-        "Fast, multi-threaded Rust archive manager with AES-256 encryption.",
+        "Fast, multi-threaded Rust archive, encrypted container, and torrent/web download manager.",
     )?;
     set_reg_sz(
         HKEY_CURRENT_USER,
@@ -638,6 +841,26 @@ fn register_prog_id_and_capabilities(exe_path: &Path) -> std::io::Result<()> {
             "ZipCat.Archive",
         )?;
     }
+    for ext in CONTAINER_EXTENSIONS {
+        set_reg_sz(
+            HKEY_CURRENT_USER,
+            &format!("{cap_key}\\FileAssociations"),
+            Some(ext),
+            "ZipCat.Container",
+        )?;
+    }
+    set_reg_sz(
+        HKEY_CURRENT_USER,
+        &format!("{cap_key}\\FileAssociations"),
+        Some(".torrent"),
+        "ZipCat.Torrent",
+    )?;
+    set_reg_sz(
+        HKEY_CURRENT_USER,
+        &format!("{cap_key}\\URLAssociations"),
+        Some("magnet"),
+        "ZipCat.Magnet",
+    )?;
     set_reg_sz(
         HKEY_CURRENT_USER,
         "Software\\RegisteredApplications",

@@ -241,7 +241,10 @@ mod win_com {
     use windows_sys::Win32::System::Com::{
         CoTaskMemAlloc, CoTaskMemFree, DVASPECT_CONTENT, FORMATETC, STGMEDIUM, TYMED_HGLOBAL,
     };
-    use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
+    use windows_sys::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleFileNameW, GetModuleHandleExW,
+    };
     use windows_sys::Win32::System::Ole::{CF_HDROP, ReleaseStgMedium};
     use windows_sys::Win32::UI::Shell::{
         CMINVOKECOMMANDINFO, DragQueryFileW, HDROP, SHGetPathFromIDListW,
@@ -334,9 +337,30 @@ mod win_com {
     }
 
     fn dll_module_path() -> Option<PathBuf> {
-        let hinst = DLL_HINSTANCE.load(Ordering::Relaxed) as HINSTANCE;
+        let mut hmod: HINSTANCE = null_mut();
+        // Resolve `zipcat_shell.dll`'s own `HMODULE` directly from this function's code address so
+        // `GetModuleFileNameW` always returns `zipcat_shell.dll` (never `dllhost.exe` or `explorer.exe`).
+        // SAFETY: Passing a code pointer inside `zipcat_shell` with `UNCHANGED_REFCOUNT`.
+        let ok = unsafe {
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                    | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                (dll_module_path as *const ()).cast::<u16>(),
+                &mut hmod,
+            )
+        };
+        let hinst = if ok != 0 && !hmod.is_null() {
+            hmod
+        } else {
+            let cached = DLL_HINSTANCE.load(Ordering::Relaxed) as HINSTANCE;
+            if cached.is_null() {
+                return None;
+            }
+            cached
+        };
+
         let mut buf = vec![0u16; 1024];
-        // SAFETY: `buf` is a writable UTF-16 buffer of `buf.len()` elements.
+        // SAFETY: `hinst` is a non-null module handle and `buf` is a writable UTF-16 buffer.
         let len = unsafe { GetModuleFileNameW(hinst, buf.as_mut_ptr(), buf.len() as u32) } as usize;
         if len == 0 || len >= buf.len() {
             return None;
@@ -1136,24 +1160,30 @@ mod win_com {
             return E_NOTIMPL;
         }
 
-        if let Some(exe) = resolve_sibling_zipcat_exe() {
-            let icon_spec = format!("{},0", exe.display());
-            let allocated = alloc_co_task_wide(&icon_spec);
-            // SAFETY: `ppsz_icon` is non-null.
-            unsafe {
-                *ppsz_icon = allocated;
-            }
-            if allocated.is_null() {
-                E_OUTOFMEMORY
-            } else {
-                S_OK
-            }
+        // Return the embedded numeric icon resource (`-101`) directly from `zipcat_shell.dll`
+        // (matching Microsoft's recommended `IExplorerCommand::GetIcon` `<dll_path>,-101` format
+        // with zero disk probes on File Explorer's UI thread), falling back to sibling `zipcat.exe,0`.
+        let icon_spec = if let Some(dll_p) = dll_module_path() {
+            format!("{},-101", dll_p.display())
+        } else if let Some(exe) = resolve_sibling_zipcat_exe() {
+            format!("{},0", exe.display())
         } else {
             // SAFETY: `ppsz_icon` is non-null.
             unsafe {
                 *ppsz_icon = null_mut();
             }
-            E_NOTIMPL
+            return E_NOTIMPL;
+        };
+
+        let allocated = alloc_co_task_wide(&icon_spec);
+        // SAFETY: `ppsz_icon` is non-null.
+        unsafe {
+            *ppsz_icon = allocated;
+        }
+        if allocated.is_null() {
+            E_OUTOFMEMORY
+        } else {
+            S_OK
         }
     }
 
@@ -2157,6 +2187,17 @@ mod win_com {
                 );
                 assert_eq!(read_and_free_co_wide(title_ptr), "Open with ZipCat");
 
+                let mut icon_ptr: *mut u16 = null_mut();
+                assert_eq!(
+                    ((*(*ec).ec_vtbl).get_icon)(cmd_open, null_mut(), &mut icon_ptr),
+                    S_OK
+                );
+                let open_icon = read_and_free_co_wide(icon_ptr);
+                assert!(
+                    open_icon.ends_with(",-101"),
+                    "Expected Win11 command icon resource `<module>,-101`, got {open_icon}"
+                );
+
                 let mut flags = 99u32;
                 assert_eq!(((*(*ec).ec_vtbl).get_flags)(cmd_open, &mut flags), S_OK);
                 assert_eq!(flags, ECF_DEFAULT);
@@ -2195,6 +2236,17 @@ mod win_com {
                     S_OK
                 );
                 assert_eq!(read_and_free_co_wide(root_title), "ZipCat");
+
+                let mut root_icon_ptr: *mut u16 = null_mut();
+                assert_eq!(
+                    ((*(*ec_menu).ec_vtbl).get_icon)(cmd_menu, null_mut(), &mut root_icon_ptr),
+                    S_OK
+                );
+                let root_icon = read_and_free_co_wide(root_icon_ptr);
+                assert!(
+                    root_icon.ends_with(",-101"),
+                    "Expected Win11 root submenu icon resource `<module>,-101`, got {root_icon}"
+                );
 
                 let mut root_flags = 0u32;
                 assert_eq!(

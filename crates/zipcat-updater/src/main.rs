@@ -977,6 +977,12 @@ fn relaunch_and_verify_zipcat(
         0.90,
     );
 
+    if let Some(verified_gui) = resolve_verified_zipcat_exe(args.relaunch.as_deref(), is_msi_mode)
+        && !zipcat_sys::is_current_process_elevated()
+    {
+        zipcat_sys::ensure_magnet_handler_synced_for_exe(&verified_gui, &args.version);
+    }
+
     let mut gui_ok = !zipcat_sys::live_process_pids("zipcat.exe").is_empty();
     if !gui_ok
         && let Some(verified_gui) = resolve_verified_zipcat_exe(args.relaunch.as_deref(), is_msi_mode)

@@ -14,6 +14,8 @@ mod vc_modals_ui;
 
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -21,7 +23,9 @@ use raw_window_handle::RawWindowHandle;
 use zipcat_core::ArchiveFormat;
 use zipcat_net::TransferRequest;
 
-use crate::state::{LaunchRequest, PaneLocation, ZipCatApp, parse_launch_args};
+use crate::state::{
+    LaunchRequest, PaneLocation, ZipCatApp, encode_launch_request_for_ipc, parse_launch_args,
+};
 
 const DEFAULT_WINDOW_SIZE: egui::Vec2 = egui::vec2(1240.0, 760.0);
 const MIN_WINDOW_SIZE: egui::Vec2 = egui::vec2(840.0, 520.0);
@@ -108,32 +112,49 @@ fn main() -> eframe::Result {
     install_panic_diagnostic_hook();
     let launch = parse_launch_args();
 
-    // Single-instance handoff: if ZipCat is already running (including hidden in the System Tray),
-    // wake the running instance and forward any magnet link, URL, or archive path immediately.
-    match &launch {
-        LaunchRequest::DownloadTarget(payload) => {
-            if zipcat_sys::try_forward_to_running_instance(payload) {
-                return Ok(());
-            }
+    // Session-local single-instance lock: guarantees at most ONE ZipCat process & System Tray icon.
+    // If ZipCat is already open (on the desktop or hidden in the System Tray), forward ANY launch
+    // request — Start Menu wakeup, Explorer context-menu actions (`--shell-action`), archive paths,
+    // or `magnet:?` / `.torrent` links — directly to the running instance and exit immediately.
+    let Some(instance_guard) = zipcat_sys::acquire_single_instance_lock() else {
+        if let Some(ipc_msg) = encode_launch_request_for_ipc(&launch) {
+            let _ = zipcat_sys::forward_to_running_instance_with_retry(
+                &ipc_msg,
+                Duration::from_millis(3000),
+            );
         }
-        LaunchRequest::Normal(None) => {
-            if zipcat_sys::try_forward_to_running_instance("__SHOW__") {
-                return Ok(());
+        return Ok(());
+    };
+
+    // Start the single-instance Named Pipe IPC listener BEFORE `eframe` OpenGL/window creation so
+    // back-to-back Explorer context-menu or Start Menu invocations never hit a startup blind spot.
+    let (ipc_tx, ipc_rx) = mpsc::channel::<String>();
+    let ipc_wake_ctx: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
+    let ipc_main_hwnd = Arc::new(AtomicIsize::new(0));
+    let ipc_quit_flag = Arc::new(AtomicBool::new(false));
+    {
+        let wake_bg = Arc::clone(&ipc_wake_ctx);
+        let hwnd_bg = Arc::clone(&ipc_main_hwnd);
+        let quit_bg = Arc::clone(&ipc_quit_flag);
+        zipcat_sys::spawn_ipc_listener(move |payload| {
+            let is_quit = payload == "__QUIT_FOR_UPDATE__";
+            let _ = ipc_tx.send(payload);
+            let raw_hwnd = hwnd_bg.load(Ordering::Acquire);
+            if is_quit {
+                quit_bg.store(true, Ordering::Release);
+                zipcat_sys::request_close_process_windows(&[std::process::id()]);
+            } else if raw_hwnd != 0 {
+                // Directly restore `SW_HIDE` tray window on Win32 so `winit` resumes pumping frames immediately.
+                zipcat_sys::restore_window_from_tray(raw_hwnd);
             }
-        }
-        LaunchRequest::Background => {
-            if !zipcat_sys::live_process_pids("zipcat.exe").is_empty() {
-                return Ok(());
+            if let Ok(guard) = wake_bg.lock()
+                && let Some(ref c) = *guard
+            {
+                c.request_repaint();
             }
-        }
-        LaunchRequest::Normal(Some(path)) => {
-            let msg = format!("__OPEN_PATH__:{}", path.display());
-            if zipcat_sys::try_forward_to_running_instance(&msg) {
-                return Ok(());
-            }
-        }
-        LaunchRequest::ShellAction { .. } => {}
+        });
     }
+
     let start_in_background = matches!(launch, LaunchRequest::Background);
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
@@ -158,10 +179,16 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             theme::install_windows_fonts(&cc.egui_ctx);
-            let mut app = ZipCatApp::new(launch);
-            if let Ok(mut guard) = app.ipc_wake_ctx.lock() {
+            if let Ok(mut guard) = ipc_wake_ctx.lock() {
                 *guard = Some(cc.egui_ctx.clone());
             }
+            let mut app = ZipCatApp::new(
+                launch,
+                instance_guard,
+                ipc_rx,
+                Arc::clone(&ipc_main_hwnd),
+                Arc::clone(&ipc_quit_flag),
+            );
             let ctx_wake = cc.egui_ctx.clone();
             app.tray.set_wake_callback(move || {
                 ctx_wake.request_repaint();
@@ -170,6 +197,7 @@ fn main() -> eframe::Result {
                 app.hwnd = raw;
                 app.hwnd_subclassed = true;
                 app.tray.set_main_hwnd(raw);
+                ipc_main_hwnd.store(raw, Ordering::Release);
                 if start_in_background {
                     zipcat_sys::hide_window_to_tray(raw);
                 }
@@ -188,15 +216,23 @@ impl eframe::App for ZipCatApp {
             self.hwnd = raw;
             self.hwnd_subclassed = true;
             self.tray.set_main_hwnd(raw);
+            self.ipc_main_hwnd
+                .store(raw, std::sync::atomic::Ordering::Release);
         }
 
         let ctx = ui.ctx().clone();
         self.poll_background_tasks(&ctx);
 
         // System Tray background persistence: intercept OS window close (`Alt+F4` / taskbar close)
-        // when `close_to_tray` is enabled unless the user explicitly chose "Quit ZipCat" from the tray.
+        // when `close_to_tray` is enabled unless the user explicitly chose "Quit ZipCat" or an update requested exit.
         let close_requested = ctx.input(|i| i.viewport().close_requested());
-        if close_requested && self.prefs.close_to_tray && !self.tray.is_quit_requested() {
+        if close_requested
+            && self.prefs.close_to_tray
+            && !self.tray.is_quit_requested()
+            && !self
+                .ipc_quit_flag
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.hide_to_system_tray(&ctx);
             return;
@@ -471,5 +507,8 @@ impl eframe::App for ZipCatApp {
         self.tray.shutdown();
         self.vc.dismount_all();
         zipcat_sys::cleanup_stale_drag_temp_dirs();
+        if let Some(mut guard) = self.single_instance_guard.take() {
+            guard.release();
+        }
     }
 }

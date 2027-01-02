@@ -2,6 +2,20 @@
 
 All notable changes to **ZipCat** will be documented in this file.
 
+## [2.2.2]
+
+### Fixed
+- **Single-Instance & System Tray Deduplication (`crates/zipcat-sys/src/magnet_ipc.rs`, `crates/zipcat-gui/src/main.rs`, `state.rs`)**:
+  - Added a session-local Win32 single-instance mutex (`Local\HousecatZipCatSingleInstance_v1`), zero-gap pre-allocated `PIPE_UNLIMITED_INSTANCES` Named Pipe IPC listener started prior to window initialization, `AllowSetForegroundWindow` focus transfer, direct Win32 `SW_SHOW` wakeup of `SW_HIDE` tray windows, and full IPC forwarding of Windows Explorer context-menu `--shell-action` commands so triggering context-menu actions or opening ZipCat from the Start Menu always reuses the single running instance and never spawns duplicate System Tray icons.
+- **Modern Windows 11 Context Menu Icon (`crates/zipcat-shell/build.rs`, `crates/zipcat-shell/src/lib.rs`)**:
+  - Embedded `assets/zipcat.ico` directly into `zipcat_shell.dll` (`-101`) and resolved `zipcat_shell.dll`'s module path via `GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS)` so Windows 11's modern floating context menu (`IExplorerCommand::GetIcon`) reliably displays ZipCat's icon even when hosted inside `dllhost.exe`.
+- **Direct Windows Default Apps Settings Deep-Link Without Spawning File Explorer (`crates/zipcat-sys/src/lib.rs`, `crates/zipcat-gui/src/pane_ui.rs`, `modals_ui.rs`)**:
+  - Replaced `explorer.exe ms-settings:...` (which caused `explorer.exe` to spawn a File Explorer window on query parameters) with direct Win32 `ShellExecuteW("open", "ms-settings:defaultapps?registeredAppUser=ZipCat")`, opening `SystemSettings.exe` directly to **Apps → Default apps → ZipCat**, while applying all non-`UserChoice`-locked archive, encrypted container (`.hc`/`.tc`), `.torrent`, and `magnet:` defaults in a single click.
+
+### Changed
+- **Automatic `magnet:` & `.torrent` Registration on Every Install & Update (`installer/ZipCat.wxs`, `crates/zipcat-sys/src/magnet_ipc.rs`, `crates/zipcat-updater/src/main.rs`, `crates/zipcat-gui/src/state.rs`)**:
+  - Automatically registers and re-registers ZipCat's downloader as the handler for `magnet:` links and `.torrent` files in both the MSI installer (`HKLM`) and per-user registry (`HKCU`) on every fresh install and version update (unless explicitly unregistered in Settings).
+
 ## [2.2.1]
 
 ### Fixed

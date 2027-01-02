@@ -176,6 +176,30 @@ pub enum LaunchRequest {
     DownloadTarget(String),
 }
 
+/// JSON-serialized single-instance IPC payload for Explorer context-menu actions (`--shell-action`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShellActionIpcPayload {
+    pub verb: String,
+    pub paths: Vec<PathBuf>,
+}
+
+/// Convert a CLI `LaunchRequest` into a single-line Named Pipe IPC command so an already-running
+/// ZipCat instance (even hidden in the System Tray) handles it directly without spawning a second tray icon.
+pub fn encode_launch_request_for_ipc(launch: &LaunchRequest) -> Option<String> {
+    match launch {
+        LaunchRequest::Normal(None) => Some("__SHOW__".to_owned()),
+        LaunchRequest::Normal(Some(path)) => Some(format!("__OPEN_PATH__:{}", path.display())),
+        LaunchRequest::DownloadTarget(payload) => Some(payload.clone()),
+        LaunchRequest::ShellAction { verb, paths } => serde_json::to_string(&ShellActionIpcPayload {
+            verb: verb.clone(),
+            paths: paths.clone(),
+        })
+        .ok()
+        .map(|json| format!("__SHELL_ACTION__:{json}")),
+        LaunchRequest::Background => None,
+    }
+}
+
 pub fn parse_launch_args() -> LaunchRequest {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
@@ -1700,14 +1724,25 @@ pub struct ZipCatApp {
     pub update_banner: Option<String>,
     pub manual_update_requested: bool,
     pub next_auto_update_check: Instant,
-    pub ipc_wake_ctx: Arc<std::sync::Mutex<Option<eframe::egui::Context>>>,
+    pub ipc_main_hwnd: Arc<std::sync::atomic::AtomicIsize>,
+    pub ipc_quit_flag: Arc<std::sync::atomic::AtomicBool>,
+    pub single_instance_guard: Option<zipcat_sys::SingleInstanceGuard>,
 }
 
 impl ZipCatApp {
-    pub fn new(launch: LaunchRequest) -> Self {
+    pub fn new(
+        launch: LaunchRequest,
+        single_instance_guard: zipcat_sys::SingleInstanceGuard,
+        ipc_rx: Receiver<String>,
+        ipc_main_hwnd: Arc<std::sync::atomic::AtomicIsize>,
+        ipc_quit_flag: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
         // Sweep any leftover ephemeral drag-out staging folders from prior sessions
         zipcat_sys::cleanup_stale_drag_temp_dirs();
+        // Ensure Windows 11 modern context menu Sparse MSIX and `magnet:` / `.torrent` associations
+        // are registered and re-registered automatically on every install and version update.
         zipcat_sys::ensure_win11_sparse_package_synced(env!("CARGO_PKG_VERSION"));
+        zipcat_sys::ensure_magnet_handler_synced(env!("CARGO_PKG_VERSION"));
         let prefs = UserPreferences::load();
         let start_dir = default_start_dir();
         let secondary_dir = user_pinned_folders()
@@ -1742,19 +1777,6 @@ impl ZipCatApp {
             prefs.close_to_tray,
             &format!("ZipCat v{} — Background Ready", env!("CARGO_PKG_VERSION")),
         );
-
-        let (ipc_tx, ipc_rx) = mpsc::channel::<String>();
-        let ipc_wake_ctx: Arc<std::sync::Mutex<Option<eframe::egui::Context>>> =
-            Arc::new(std::sync::Mutex::new(None));
-        let ipc_wake_bg = Arc::clone(&ipc_wake_ctx);
-        zipcat_sys::spawn_ipc_listener(move |payload| {
-            let _ = ipc_tx.send(payload);
-            if let Ok(guard) = ipc_wake_bg.lock()
-                && let Some(ref c) = *guard
-            {
-                c.request_repaint();
-            }
-        });
 
         let start_hidden = matches!(launch, LaunchRequest::Background);
 
@@ -1805,7 +1827,9 @@ impl ZipCatApp {
             update_banner: None,
             manual_update_requested: false,
             next_auto_update_check: Instant::now() + Duration::from_secs(4 * 3600),
-            ipc_wake_ctx,
+            ipc_main_hwnd,
+            ipc_quit_flag,
+            single_instance_guard: Some(single_instance_guard),
         };
 
         match launch {
@@ -2917,22 +2941,37 @@ impl ZipCatApp {
         };
         match zipcat_sys::set_default_archive_handler(&exe_path) {
             Ok(res) => {
-                self.is_default_handler = true;
+                self.dl_ui.magnet_registered = zipcat_sys::is_magnet_handler_registered();
+                self.is_default_handler = zipcat_sys::is_default_archive_handler();
                 self.prefs.dismissed_default_app_prompt = true;
                 self.prefs.save();
-                if res.opened_system_default_apps {
-                    self.show_toast(
-                        "Registered ZipCat for all formats — confirm in Windows Default Apps for locked extensions",
-                    );
+                if !res.locked_extensions.is_empty() {
+                    let locked_list = res.locked_extensions.join(", ");
+                    self.show_toast(format!(
+                        "Applied ZipCat defaults — select ZipCat in Windows Settings for Windows-locked types ({locked_list})"
+                    ));
                 } else {
+                    self.is_default_handler = true;
                     self.show_toast(
-                        "ZipCat is now your default app for all supported archive formats",
+                        "ZipCat is now your default app for all supported archives, encrypted containers & magnet links",
                     );
                 }
             }
             Err(e) => {
                 self.show_toast(format!("Failed to set default handler: {e}"));
             }
+        }
+    }
+
+    pub fn open_system_default_apps_settings(&mut self) {
+        if let Ok(exe_path) = std::env::current_exe() {
+            // Ensure Capabilities & RegisteredApplications are up to date before opening Windows Settings.
+            let _ = zipcat_sys::register_magnet_handler_silent(&exe_path);
+        }
+        if zipcat_sys::open_windows_default_apps_for_zipcat() {
+            self.show_toast("Opened Windows Settings → Default apps → ZipCat");
+        } else {
+            self.show_toast("Could not launch Windows Default Apps settings");
         }
     }
 
@@ -4053,9 +4092,14 @@ impl ZipCatApp {
     /// System Tray icon, and dismounting active vaults) so `zipcat-updater.exe` / `msiexec.exe`
     /// can replace all binaries cleanly with zero locked files.
     pub fn request_clean_exit_for_update(&mut self, ctx: &eframe::egui::Context) {
+        self.ipc_quit_flag
+            .store(true, std::sync::atomic::Ordering::Release);
         self.tray.mark_quit_requested();
         self.tray.shutdown();
         self.vc.dismount_all();
+        if let Some(mut guard) = self.single_instance_guard.take() {
+            guard.release();
+        }
         ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
     }
 
@@ -4087,7 +4131,7 @@ impl ZipCatApp {
             ctx.request_repaint();
         }
 
-        // 0b. Poll single-instance Named Pipe IPC for `magnet:?` links, URLs, `.torrent` files, tray wakeup, or updater shutdown
+        // 0b. Poll single-instance Named Pipe IPC for Explorer context-menu actions, `magnet:?` links, URLs, `.torrent` files, tray wakeup, or updater shutdown
         while let Ok(payload) = self.ipc_rx.try_recv() {
             if payload == "__QUIT_FOR_UPDATE__" {
                 self.request_clean_exit_for_update(ctx);
@@ -4095,7 +4139,15 @@ impl ZipCatApp {
             }
             self.restore_from_system_tray(ctx);
             if payload == "__SHOW__" {
-                // Already restored window to foreground
+                // Already restored single running window to foreground
+            } else if let Some(shell_json) = payload.strip_prefix("__SHELL_ACTION__:") {
+                if let Ok(act) = serde_json::from_str::<ShellActionIpcPayload>(shell_json) {
+                    self.downloads_view_active = false;
+                    self.handle_shell_invocation(&act.verb, act.paths);
+                    if self.prefs.show_inspector {
+                        self.sync_inspector();
+                    }
+                }
             } else if let Some(open_p) = payload.strip_prefix("__OPEN_PATH__:") {
                 self.downloads_view_active = false;
                 self.open_initial_path(PathBuf::from(open_p));
@@ -5701,5 +5753,43 @@ pub fn reveal_in_explorer(path: &Path, select_item: bool) {
     #[cfg(not(windows))]
     {
         let _ = (path, select_item);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_all_launch_requests_for_single_instance_ipc() {
+        assert_eq!(
+            encode_launch_request_for_ipc(&LaunchRequest::Normal(None)).as_deref(),
+            Some("__SHOW__")
+        );
+        assert_eq!(
+            encode_launch_request_for_ipc(&LaunchRequest::Background),
+            None
+        );
+
+        let shell_req = LaunchRequest::ShellAction {
+            verb: "extract-here".to_owned(),
+            paths: vec![
+                PathBuf::from(r"C:\Downloads\project backup.7z"),
+                PathBuf::from(r"C:\Downloads\part 2.zip"),
+            ],
+        };
+        let encoded = encode_launch_request_for_ipc(&shell_req).expect("shell action IPC string");
+        assert!(
+            !encoded.contains('\n') && !encoded.contains('\r'),
+            "IPC payload must fit on a single newline-delimited frame"
+        );
+        let json = encoded
+            .strip_prefix("__SHELL_ACTION__:")
+            .expect("shell action prefix");
+        let parsed: ShellActionIpcPayload =
+            serde_json::from_str(json).expect("deserialize shell action IPC");
+        assert_eq!(parsed.verb, "extract-here");
+        assert_eq!(parsed.paths.len(), 2);
+        assert_eq!(parsed.paths[0], PathBuf::from(r"C:\Downloads\project backup.7z"));
     }
 }

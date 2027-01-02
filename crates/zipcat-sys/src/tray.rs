@@ -226,7 +226,7 @@ pub fn hide_window_to_tray(_raw_hwnd: isize) {}
 #[cfg(windows)]
 pub fn restore_window_from_tray(raw_hwnd: isize) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        IsIconic, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+        BringWindowToTop, IsIconic, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
     };
     if raw_hwnd != 0 {
         let hwnd = raw_hwnd as windows_sys::Win32::Foundation::HWND;
@@ -236,6 +236,7 @@ pub fn restore_window_from_tray(raw_hwnd: isize) {
             if IsIconic(hwnd) != 0 {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
             }
+            let _ = BringWindowToTop(hwnd);
             let _ = SetForegroundWindow(hwnd);
         }
     }

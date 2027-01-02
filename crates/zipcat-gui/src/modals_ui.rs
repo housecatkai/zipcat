@@ -785,24 +785,29 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
                     // Row 2: Default Archive Handler (One-Click Association + Zipped Folder Icon)
                     let mut apply_defaults = false;
                     let is_def = app.is_default_handler;
+                    let mut open_win_defaults = false;
                     render_settings_row(
                         ui,
                         row_w,
                         |ui| {
-                            let btn_label = if is_def {
-                                "Re-apply Defaults"
-                            } else {
-                                "Set as Default"
-                            };
+                            if ui
+                                .button("Windows Default Apps…")
+                                .on_hover_text(
+                                    "Open Windows Settings directly on ZipCat's Default Apps page",
+                                )
+                                .clicked()
+                            {
+                                open_win_defaults = true;
+                            }
                             if is_def {
-                                if ui.button(btn_label).clicked() {
+                                if ui.button("Re-apply All").clicked() {
                                     apply_defaults = true;
                                 }
                             } else if theme::primary_button(
                                 ui,
                                 true,
                                 Some(icon::CHECK),
-                                btn_label,
+                                "Make Default",
                             )
                             .clicked()
                             {
@@ -840,14 +845,14 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
                                         ui.set_width(sub_w);
                                         ui.spacing_mut().item_spacing.y = 2.0;
                                         ui.label(
-                                            RichText::new("Default Archive Handler")
+                                            RichText::new("Default Filetype & Archive Associations")
                                                 .size(13.2)
                                                 .strong()
                                                 .color(p.text_primary),
                                         );
                                         ui.label(
                                             RichText::new(
-                                                "Associate .7z, .zip, .tar, .tar.gz, and .tar.zst with ZipCat's zipped-folder icon.",
+                                                "One-click associate .7z, .zip, .tar, .gz, .zst, .hc, .torrent & magnet: and open Windows Default Apps if any format is OS-locked.",
                                             )
                                             .size(11.6)
                                             .color(p.text_weak),
@@ -859,6 +864,9 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
                     );
                     if apply_defaults {
                         app.apply_default_archive_handler();
+                    }
+                    if open_win_defaults {
+                        app.open_system_default_apps_settings();
                     }
                     ui.separator();
 

@@ -45,6 +45,33 @@
           <RegistryValue Root="HKLM" Key="Software\Classes\.tgz\OpenWithProgids" Name="ZipCat.Archive" Type="string" Value="" />
           <RegistryValue Root="HKLM" Key="Software\Classes\.zst\OpenWithProgids" Name="ZipCat.Archive" Type="string" Value="" />
           <RegistryValue Root="HKLM" Key="Software\Classes\.tzst\OpenWithProgids" Name="ZipCat.Archive" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.jar\OpenWithProgids" Name="ZipCat.Archive" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.apk\OpenWithProgids" Name="ZipCat.Archive" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.epub\OpenWithProgids" Name="ZipCat.Archive" Type="string" Value="" />
+
+          <!-- ZipCat Encrypted Container ProgID (.hc / .tc) -->
+          <RegistryValue Root="HKLM" Key="Software\Classes\ZipCat.Container" Type="string" Value="ZipCat Encrypted Container" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\ZipCat.Container\DefaultIcon" Type="string" Value="&quot;[INSTALLFOLDER]zipcat.exe&quot;,1" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\ZipCat.Container\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]zipcat.exe&quot; &quot;%1&quot;" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.hc\OpenWithProgids" Name="ZipCat.Container" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.tc\OpenWithProgids" Name="ZipCat.Container" Type="string" Value="" />
+
+          <!-- Automatic magnet: URL Protocol & .torrent Handler Registration on Install & Update -->
+          <RegistryValue Root="HKLM" Key="Software\Classes\magnet" Type="string" Value="URL:Magnet Protocol" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\magnet" Name="URL Protocol" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\magnet\DefaultIcon" Type="string" Value="&quot;[INSTALLFOLDER]zipcat.exe&quot;,0" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\magnet\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]zipcat.exe&quot; &quot;%1&quot;" />
+
+          <RegistryValue Root="HKLM" Key="Software\Classes\ZipCat.Magnet" Type="string" Value="ZipCat Magnet Link" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\ZipCat.Magnet" Name="URL Protocol" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\ZipCat.Magnet\DefaultIcon" Type="string" Value="&quot;[INSTALLFOLDER]zipcat.exe&quot;,0" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\ZipCat.Magnet\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]zipcat.exe&quot; &quot;%1&quot;" />
+
+          <RegistryValue Root="HKLM" Key="Software\Classes\ZipCat.Torrent" Type="string" Value="BitTorrent Metainfo File" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\ZipCat.Torrent\DefaultIcon" Type="string" Value="&quot;[INSTALLFOLDER]zipcat.exe&quot;,0" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\ZipCat.Torrent\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]zipcat.exe&quot; &quot;%1&quot;" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.torrent" Type="string" Value="ZipCat.Torrent" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.torrent\OpenWithProgids" Name="ZipCat.Torrent" Type="string" Value="" />
 
           <!-- Top-level "Open with ZipCat" verbs on files, folders, and folder backgrounds -->
           <RegistryValue Root="HKLM" Key="Software\Classes\*\shell\OpenWithZipCat" Type="string" Value="Open with ZipCat" />
@@ -63,7 +90,7 @@
           <RegistryValue Root="HKLM" Key="Software\Classes\Directory\Background\shell\OpenWithZipCat\command" Type="string" Value="&quot;[INSTALLFOLDER]zipcat.exe&quot; &quot;%V&quot;" />
 
           <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities" Name="ApplicationName" Type="string" Value="ZipCat" />
-          <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities" Name="ApplicationDescription" Type="string" Value="Fast, multi-threaded Rust archive manager with AES-256 encryption." />
+          <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities" Name="ApplicationDescription" Type="string" Value="Fast, multi-threaded Rust archive, encrypted container, and torrent/web download manager." />
           <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities" Name="ApplicationIcon" Type="string" Value="&quot;[INSTALLFOLDER]zipcat.exe&quot;,0" />
           <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities\FileAssociations" Name=".7z" Type="string" Value="ZipCat.Archive" />
           <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities\FileAssociations" Name=".zip" Type="string" Value="ZipCat.Archive" />
@@ -72,6 +99,13 @@
           <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities\FileAssociations" Name=".tgz" Type="string" Value="ZipCat.Archive" />
           <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities\FileAssociations" Name=".zst" Type="string" Value="ZipCat.Archive" />
           <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities\FileAssociations" Name=".tzst" Type="string" Value="ZipCat.Archive" />
+          <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities\FileAssociations" Name=".jar" Type="string" Value="ZipCat.Archive" />
+          <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities\FileAssociations" Name=".apk" Type="string" Value="ZipCat.Archive" />
+          <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities\FileAssociations" Name=".epub" Type="string" Value="ZipCat.Archive" />
+          <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities\FileAssociations" Name=".hc" Type="string" Value="ZipCat.Container" />
+          <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities\FileAssociations" Name=".tc" Type="string" Value="ZipCat.Container" />
+          <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities\FileAssociations" Name=".torrent" Type="string" Value="ZipCat.Torrent" />
+          <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities\URLAssociations" Name="magnet" Type="string" Value="ZipCat.Magnet" />
           <RegistryValue Root="HKLM" Key="Software\RegisteredApplications" Name="ZipCat" Type="string" Value="Software\Housecat\ZipCat\Capabilities" />
         </Component>
 

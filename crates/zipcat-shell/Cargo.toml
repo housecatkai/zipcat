@@ -15,6 +15,9 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 zipcat-sys.workspace = true
 
+[build-dependencies]
+winresource.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",

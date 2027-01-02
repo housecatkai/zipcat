@@ -600,7 +600,7 @@ fn render_default_handler_prompt(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) 
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.label(
                         RichText::new(
-                            "Set ZipCat as your default app for .7z, .zip, .tar, .tar.gz, and .tar.zst archives?",
+                            "Make ZipCat your default app for archives, encrypted containers & magnet links?",
                         )
                         .size(12.5)
                         .strong()
@@ -608,7 +608,7 @@ fn render_default_handler_prompt(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) 
                     );
                     ui.label(
                         RichText::new(
-                            "Applies ZipCat's custom zipped-folder icon to all supported archives in Windows Explorer.",
+                            "Sets all unlocked formats (.7z, .zip, .tar, .gz, .zst, .hc, .torrent, magnet:) in one click and opens Windows Default Apps if confirmation is needed.",
                         )
                         .size(11.3)
                         .color(p.text_weak),
@@ -620,7 +620,7 @@ fn render_default_handler_prompt(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) 
                     if ui.button("Not now").clicked() {
                         dismiss = true;
                     }
-                    if theme::primary_button(ui, true, Some(icon::CHECK), "Set as Default")
+                    if theme::primary_button(ui, true, Some(icon::CHECK), "Make ZipCat Default")
                         .clicked()
                     {
                         set_default = true;
