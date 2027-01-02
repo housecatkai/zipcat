@@ -475,14 +475,15 @@ fn render_queue_table(
         return;
     }
 
-    let avail_h = ui.available_height().max(60.0);
+    let xfer_body_h = (ui.available_height() - 24.0 - ui.spacing().item_spacing.y - 4.0).max(0.0);
     let mut cancel_id = None;
 
     TableBuilder::new(ui)
         .striped(false)
+        .auto_shrink([false, false])
         .cell_layout(Layout::left_to_right(Align::Center))
-        .min_scrolled_height(avail_h)
-        .max_scroll_height(avail_h)
+        .min_scrolled_height(xfer_body_h)
+        .max_scroll_height(xfer_body_h)
         .column(Column::exact(84.0))
         .column(Column::initial(175.0).at_least(110.0).clip(true).resizable(true))
         .column(Column::remainder().at_least(180.0).clip(true).resizable(true))

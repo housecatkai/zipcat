@@ -113,15 +113,16 @@ pub fn render_workspace(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
             render_job_banner(ui, app, p);
 
             // 3. Single-Pane or Dual-Pane File, Archive & Network Explorer
-            let avail_h = ui.available_height().max(120.0);
+            let avail_h = ui.available_height().max(0.0);
             let show_grid = false;
             let filter = app.filter.trim().to_ascii_lowercase();
 
             if app.prefs.dual_pane {
                 let total_w = ui.available_width();
                 let gap = 12.0;
-                let left_w = ((total_w - gap) * 0.495).max(260.0);
-                let right_w = (total_w - gap - left_w).max(260.0);
+                let usable_w = (total_w - gap).max(120.0);
+                let left_w = (usable_w * 0.5).floor();
+                let right_w = (usable_w - left_w).max(60.0);
 
                 let same_server = app.both_panes_on_same_server();
                 let active_idx = app.active_tab_index();
@@ -912,8 +913,14 @@ fn render_single_pane(
         .corner_radius(theme::SURFACE_RADIUS)
         .inner_margin(Margin::ZERO)
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.set_height(ui.available_height());
+            // Measure inside `egui::Frame` so `2 * pane_stroke.width` is already accounted for
+            // and the outer bordered card never exceeds the parent panel's available bounds.
+            let inner_w = ui.available_width().max(0.0);
+            let inner_h = ui.available_height().max(0.0);
+            ui.set_width(inner_w);
+            ui.set_max_width(inner_w);
+            ui.set_height(inner_h);
+            ui.set_max_height(inner_h);
             ui.spacing_mut().item_spacing = Vec2::ZERO;
 
             // 1. Windows-File-Explorer-style Navigation & Address Bar
@@ -975,6 +982,16 @@ fn render_single_pane(
 
 const ADDR_BAR_HEIGHT: f32 = 30.0;
 const NAV_BTN_WIDTH: f32 = 28.0;
+const TABLE_BOTTOM_INSET: f32 = 4.0;
+const TABLE_TRAILING_SPACER: f32 = 6.0;
+
+/// Computes the exact scrollable viewport height available below `TableBuilder::header(HEADER_HEIGHT)`
+/// so the `ScrollArea` never extends past the bottom border of the explorer pane card.
+#[inline]
+fn explorer_table_body_height(ui: &Ui) -> f32 {
+    (ui.available_height() - HEADER_HEIGHT - ui.spacing().item_spacing.y - TABLE_BOTTOM_INSET)
+        .max(0.0)
+}
 
 #[derive(Debug, Clone, Copy)]
 struct AddressBarLayoutMetrics {
@@ -2130,7 +2147,7 @@ fn render_local_table(
     let mut toggled_check: Option<(String, bool)> = None;
 
     let avail_w = ui.available_width();
-    let avail_h = ui.available_height();
+    let body_h = explorer_table_body_height(ui);
     let show_type = avail_w >= 560.0;
     let show_modified = avail_w >= 430.0;
     let scale = (avail_w / 960.0).clamp(0.88, 1.28);
@@ -2138,9 +2155,10 @@ fn render_local_table(
     ui.push_id(("local_tbl", show_type, show_modified), |ui| {
         let mut builder = TableBuilder::new(ui)
             .striped(false)
+            .auto_shrink([false, false])
             .cell_layout(Layout::left_to_right(Align::Center))
-            .min_scrolled_height(avail_h)
-            .max_scroll_height(avail_h)
+            .min_scrolled_height(body_h)
+            .max_scroll_height(body_h)
             .column(Column::exact(38.0))
             .column(
                 Column::remainder()
@@ -2362,6 +2380,11 @@ fn render_local_table(
                         }
                     });
                 }
+                if !rows.is_empty() || has_parent {
+                    body.row(TABLE_TRAILING_SPACER, |mut row| {
+                        row.col(|_| {});
+                    });
+                }
             });
     });
 
@@ -2556,7 +2579,7 @@ fn render_remote_table(
     let mut toggled_check: Option<(String, bool)> = None;
 
     let avail_w = ui.available_width();
-    let avail_h = ui.available_height();
+    let body_h = explorer_table_body_height(ui);
     let show_perms = avail_w >= 540.0;
     let show_modified = avail_w >= 420.0;
     let scale = (avail_w / 960.0).clamp(0.88, 1.25);
@@ -2564,9 +2587,10 @@ fn render_remote_table(
     ui.push_id(("remote_tbl", show_perms, show_modified), |ui| {
         let mut builder = TableBuilder::new(ui)
             .striped(false)
+            .auto_shrink([false, false])
             .cell_layout(Layout::left_to_right(Align::Center))
-            .min_scrolled_height(avail_h)
-            .max_scroll_height(avail_h)
+            .min_scrolled_height(body_h)
+            .max_scroll_height(body_h)
             .column(Column::exact(38.0))
             .column(
                 Column::remainder()
@@ -2848,6 +2872,11 @@ fn render_remote_table(
                         }
                     });
                 }
+                if !rows.is_empty() || has_parent {
+                    body.row(TABLE_TRAILING_SPACER, |mut row| {
+                        row.col(|_| {});
+                    });
+                }
             });
     });
 
@@ -2920,7 +2949,7 @@ fn render_archive_table(
     let mut toggled_check: Option<(String, bool)> = None;
 
     let avail_w = ui.available_width();
-    let avail_h = ui.available_height();
+    let body_h = explorer_table_body_height(ui);
     let show_packed = avail_w >= 530.0;
     let show_encrypted = avail_w >= 620.0;
     let show_method = avail_w >= 730.0;
@@ -2932,9 +2961,10 @@ fn render_archive_table(
         |ui| {
             let mut builder = TableBuilder::new(ui)
                 .striped(false)
+                .auto_shrink([false, false])
                 .cell_layout(Layout::left_to_right(Align::Center))
-                .min_scrolled_height(avail_h)
-                .max_scroll_height(avail_h)
+                .min_scrolled_height(body_h)
+                .max_scroll_height(body_h)
                 .column(Column::exact(38.0))
                 .column(
                     Column::remainder()
@@ -3301,6 +3331,9 @@ fn render_archive_table(
                             }
                         });
                     }
+                    body.row(TABLE_TRAILING_SPACER, |mut row| {
+                        row.col(|_| {});
+                    });
                 });
         },
     );
@@ -3994,7 +4027,7 @@ fn render_vc_table(
     let mut toggled_check: Option<(String, bool)> = None;
 
     let avail_w = ui.available_width();
-    let avail_h = ui.available_height();
+    let body_h = explorer_table_body_height(ui);
     let show_security = avail_w >= 560.0;
     let show_modified = avail_w >= 430.0;
     let scale = (avail_w / 960.0).clamp(0.88, 1.28);
@@ -4002,9 +4035,10 @@ fn render_vc_table(
     ui.push_id(("vc_tbl", show_security, show_modified), |ui| {
         let mut builder = TableBuilder::new(ui)
             .striped(false)
+            .auto_shrink([false, false])
             .cell_layout(Layout::left_to_right(Align::Center))
-            .min_scrolled_height(avail_h)
-            .max_scroll_height(avail_h)
+            .min_scrolled_height(body_h)
+            .max_scroll_height(body_h)
             .column(Column::exact(38.0))
             .column(
                 Column::remainder()
@@ -4255,6 +4289,9 @@ fn render_vc_table(
                         }
                     });
                 }
+                body.row(TABLE_TRAILING_SPACER, |mut row| {
+                    row.col(|_| {});
+                });
             });
     });
 
@@ -4385,5 +4422,231 @@ mod tests {
             edit_metrics.content_center_y,
             edit_addr.center().y
         );
+    }
+
+    fn make_synthetic_local_pane(item_count: usize) -> ExplorerPane {
+        let mut pane = ExplorerPane::new_at_dir(PathBuf::from(r"C:\TestWorkspace"));
+        let items = (0..item_count)
+            .map(|idx| zipcat_core::fs_nav::LocalItem {
+                name: format!("file_{idx:02}.txt"),
+                path: PathBuf::from(format!(r"C:\TestWorkspace\file_{idx:02}.txt")),
+                is_dir: false,
+                archive_format: None,
+                size: 4096,
+                modified: "2027-01-02 08:00".to_owned(),
+                readonly: false,
+            })
+            .collect();
+        pane.location = PaneLocation::Local {
+            dir: PathBuf::from(r"C:\TestWorkspace"),
+            items,
+            error: None,
+        };
+        pane.focused = None;
+        pane.checked.clear();
+        pane
+    }
+
+    #[test]
+    fn explorer_pane_table_fits_within_window_and_bottom_row_is_selectable() {
+        let ctx = egui::Context::default();
+        theme::install_windows_fonts(&ctx);
+        theme::AppTheme::Dark.apply(&ctx);
+        let palette = theme::AppTheme::Dark.palette();
+
+        // 1. Verify zero vertical overflow across compact, minimum, and full window sizes.
+        for win_size in [
+            Vec2::new(640.0, 260.0),
+            Vec2::new(840.0, 520.0),
+            Vec2::new(1024.0, 506.0),
+            Vec2::new(1240.0, 760.0),
+        ] {
+            let mut pane = make_synthetic_local_pane(40);
+            for _pass in 0..2 {
+                let mut panel_inner = Rect::NOTHING;
+                let mut pane_rect = Rect::NOTHING;
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, win_size)),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(raw, |ui| {
+                    egui::CentralPanel::default()
+                        .frame(
+                            egui::Frame::new()
+                                .fill(palette.canvas_bg)
+                                .inner_margin(Margin::symmetric(10, 10)),
+                        )
+                        .show(ui, |ui| {
+                            panel_inner = ui.max_rect();
+                            let avail_w = ui.available_width();
+                            let avail_h = ui.available_height().max(0.0);
+                            let mut actions = Vec::new();
+                            let resp = ui.allocate_ui_with_layout(
+                                Vec2::new(avail_w, avail_h),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    render_single_pane(
+                                        ui,
+                                        "fit_test_pane",
+                                        &mut pane,
+                                        true,
+                                        false,
+                                        false,
+                                        false,
+                                        "",
+                                        None,
+                                        &palette,
+                                        &mut actions,
+                                    );
+                                },
+                            );
+                            pane_rect = resp.response.rect;
+                        });
+                });
+                out.textures_delta.clear();
+                assert!(
+                    pane_rect.bottom() <= panel_inner.bottom() + 0.5,
+                    "Pane bottom ({}) overflowed CentralPanel inner bottom ({}) at window size {win_size:?}",
+                    pane_rect.bottom(),
+                    panel_inner.bottom()
+                );
+                assert!(
+                    pane_rect.right() <= panel_inner.right() + 0.5,
+                    "Pane right ({}) overflowed CentralPanel inner right ({}) at window size {win_size:?}",
+                    pane_rect.right(),
+                    panel_inner.right()
+                );
+            }
+        }
+
+        // 2. Verify scrolling to the bottom and clicking the final item selects it cleanly inside the window,
+        // both for a long 40-item list AND for a 13-item list that previously sat in the 32px header blind spot.
+        let mut sim_time = 1.0_f64;
+        for item_count in [13_usize, 40_usize] {
+            let expected_last = format!("file_{:02}.txt", item_count - 1);
+            let mut pane = make_synthetic_local_pane(item_count);
+            let win_size = Vec2::new(840.0, 520.0);
+            let screen = Rect::from_min_size(Pos2::ZERO, win_size);
+            let pane_id = if item_count == 13 {
+                "boundary_select_pane"
+            } else {
+                "long_select_pane"
+            };
+
+            let mut run_frame = |pane: &mut ExplorerPane, events: Vec<egui::Event>| -> Rect {
+                sim_time += 0.1;
+                let mut pane_rect = Rect::NOTHING;
+                let raw = egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(sim_time),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(raw, |ui| {
+                    egui::CentralPanel::default()
+                        .frame(
+                            egui::Frame::new()
+                                .fill(palette.canvas_bg)
+                                .inner_margin(Margin::symmetric(10, 10)),
+                        )
+                        .show(ui, |ui| {
+                            let avail_w = ui.available_width();
+                            let avail_h = ui.available_height().max(0.0);
+                            let mut actions = Vec::new();
+                            let resp = ui.allocate_ui_with_layout(
+                                Vec2::new(avail_w, avail_h),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    render_single_pane(
+                                        ui,
+                                        pane_id,
+                                        pane,
+                                        true,
+                                        false,
+                                        false,
+                                        false,
+                                        "",
+                                        None,
+                                        &palette,
+                                        &mut actions,
+                                    );
+                                },
+                            );
+                            pane_rect = resp.response.rect;
+                        });
+                });
+                out.textures_delta.clear();
+                pane_rect
+            };
+
+            // Warm-up sizing & layout passes
+            let _ = run_frame(&mut pane, Vec::new());
+            let last_pane_rect = run_frame(&mut pane, Vec::new());
+
+            // Scroll all the way to the bottom of the file list and let smooth-scroll settle
+            let hover_pt = last_pane_rect.center();
+            let _ = run_frame(
+                &mut pane,
+                vec![
+                    egui::Event::PointerMoved(hover_pt),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: Vec2::new(0.0, -5000.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            let mut last_pane_rect = last_pane_rect;
+            for _ in 0..16 {
+                last_pane_rect =
+                    run_frame(&mut pane, vec![egui::Event::PointerMoved(hover_pt)]);
+            }
+
+            // Click the center of the bottom-most file row strictly inside the pane viewport
+            let click_pt = Pos2::new(
+                last_pane_rect.left() + 120.0,
+                last_pane_rect.bottom()
+                    - TABLE_BOTTOM_INSET
+                    - TABLE_TRAILING_SPACER
+                    - ROW_HEIGHT * 0.5,
+            );
+            assert!(
+                last_pane_rect.contains(click_pt),
+                "Bottom row click target {click_pt:?} must lie strictly inside pane {last_pane_rect:?}"
+            );
+            let _ = run_frame(&mut pane, vec![egui::Event::PointerMoved(click_pt)]);
+            let _ = run_frame(
+                &mut pane,
+                vec![
+                    egui::Event::PointerMoved(click_pt),
+                    egui::Event::PointerButton {
+                        pos: click_pt,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            let _ = run_frame(
+                &mut pane,
+                vec![
+                    egui::Event::PointerMoved(click_pt),
+                    egui::Event::PointerButton {
+                        pos: click_pt,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+
+            assert_eq!(
+                pane.focused.as_deref(),
+                Some(expected_last.as_str()),
+                "Bottom item {expected_last} (count={item_count}, pane_rect={last_pane_rect:?}, click_pt={click_pt:?}) must be visible and selectable inside the window"
+            );
+        }
     }
 }

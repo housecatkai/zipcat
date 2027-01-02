@@ -1028,12 +1028,15 @@ fn render_downloads_table(
         })
         .collect();
 
-    let avail_h = ui.available_height().max(120.0);
     let is_remote = snap.mode.is_remote();
 
     theme::card_frame(p, Margin::same(0)).show(ui, |ui| {
-        ui.set_min_height(avail_h);
-        ui.set_width(ui.available_width());
+        let avail_w = ui.available_width().max(0.0);
+        let avail_h = ui.available_height().max(0.0);
+        ui.set_width(avail_w);
+        ui.set_max_width(avail_w);
+        ui.set_height(avail_h);
+        ui.set_max_height(avail_h);
 
         if is_remote && !snap.remote_conn.is_connected() {
             ui.allocate_ui_with_layout(
@@ -1154,6 +1157,8 @@ fn render_downloads_table(
         let mut pending_resume_vpn_prompt: Option<(DownloadId, String)> = None;
         let mut pending_remove: Vec<(DownloadId, bool)> = Vec::new();
 
+        let dl_body_h = (avail_h - 30.0 - ui.spacing().item_spacing.y - 6.0).max(0.0);
+
         egui::ScrollArea::horizontal()
             .id_salt("downloads_table_hscroll")
             .show(ui, |ui| {
@@ -1162,10 +1167,11 @@ fn render_downloads_table(
 
                 TableBuilder::new(ui)
                     .striped(false)
+                    .auto_shrink([false, false])
                     .resizable(true)
                     .cell_layout(Layout::left_to_right(Align::Center))
-                    .min_scrolled_height(100.0)
-                    .max_scroll_height(avail_h - 4.0)
+                    .min_scrolled_height(dl_body_h)
+                    .max_scroll_height(dl_body_h)
                     .sense(Sense::click())
                     .column(Column::initial(58.0).at_least(50.0)) // Type
                     .column(Column::remainder().at_least(180.0)) // Name

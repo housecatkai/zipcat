@@ -384,7 +384,23 @@ impl CredentialVault {
         let serialized =
             serde_json::to_string_pretty(&env).map_err(|e| std::io::Error::other(e.to_string()))?;
         fs::write(&tmp, serialized)?;
-        fs::rename(&tmp, &self.path)?;
+        let mut last_err = None;
+        for attempt in 0..6 {
+            match fs::rename(&tmp, &self.path) {
+                Ok(()) => {
+                    last_err = None;
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && attempt < 5 => {
+                    last_err = Some(e);
+                    std::thread::sleep(std::time::Duration::from_millis(15 * (1 << attempt)));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if let Some(e) = last_err {
+            return Err(e.into());
+        }
         Ok(())
     }
 

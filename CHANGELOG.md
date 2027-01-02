@@ -2,6 +2,13 @@
 
 All notable changes to **ZipCat** will be documented in this file.
 
+## [2.2.1]
+
+### Fixed
+- **Dynamic File Explorer Pane & Table Viewport Sizing (`crates/zipcat-gui/src/pane_ui.rs`, `downloads_ui.rs`, `transfer_ui.rs`)**:
+  - Fixed `egui_extras::TableBuilder` scroll-body height calculation across all File Explorer views (Local, Archive, Remote SFTP/SSH/FTPS/FTP, and ZipCat Encryption System vaults) — as well as the Downloads and Transfer Drawer tables — to subtract the table header height and bottom card inset from `max_scroll_height` and clamp outer pane bounds strictly to the remaining window/panel space.
+  - Added a clean bottom scroll cushion and automated headless `egui` layout & hit-test unit verification confirming explorer panes never overflow the window across sizes and that the bottom-most item in the file list is always completely visible and selectable.
+
 ## [2.2.0]
 
 ### Added
