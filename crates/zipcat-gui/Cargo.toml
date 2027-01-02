@@ -25,9 +25,11 @@ raw-window-handle.workspace = true
 rfd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+zeroize.workspace = true
 zipcat-core.workspace = true
 zipcat-net.workspace = true
 zipcat-sys.workspace = true
+zipcat-vc.workspace = true
 
 [build-dependencies]
 winresource.workspace = true

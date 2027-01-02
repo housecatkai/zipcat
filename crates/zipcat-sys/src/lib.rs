@@ -7,9 +7,15 @@
 use std::path::Path;
 
 pub mod drag_out;
+pub mod winfsp_dyn;
 pub use drag_out::{
     DragOutcome, OutboundDragSource, VirtualDragItem, cleanup_stale_drag_temp_dirs,
     create_ephemeral_drag_dir, is_primary_mouse_down, start_outbound_drag,
+};
+pub use winfsp_dyn::{
+    MountedWinFspDrive, PartitionCandidate, VfsErr, VfsStat, VirtualDriveCallbacks,
+    available_drive_letters, enumerate_candidate_partitions, is_winfsp_available,
+    lock_secret_memory, mount_winfsp_drive, query_file_or_partition_len, unlock_secret_memory,
 };
 
 /// CLSID of the ZipCat `IContextMenu` Shell Extension (`zipcat_shell.dll`).
@@ -667,6 +673,15 @@ fn key_exists(root: windows_sys::Win32::System::Registry::HKEY, subkey: &str) ->
 }
 
 #[cfg(windows)]
+pub(crate) fn query_reg_sz_any(
+    root: windows_sys::Win32::System::Registry::HKEY,
+    subkey: &str,
+    value_name: &str,
+) -> Option<String> {
+    read_reg_sz(root, subkey, Some(value_name))
+}
+
+#[cfg(windows)]
 fn read_reg_sz(
     root: windows_sys::Win32::System::Registry::HKEY,
     subkey: &str,
@@ -674,7 +689,7 @@ fn read_reg_sz(
 ) -> Option<String> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::System::Registry::{
-        KEY_READ, REG_SZ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+        KEY_READ, REG_EXPAND_SZ, REG_SZ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
     };
 
     let sub_w = wide_null(subkey);
@@ -698,7 +713,7 @@ fn read_reg_sz(
             &mut byte_len,
         )
     };
-    if q1 != 0 || kind != REG_SZ || byte_len < 2 {
+    if q1 != 0 || (kind != REG_SZ && kind != REG_EXPAND_SZ) || byte_len < 2 {
         // SAFETY: Closing valid `hkey`.
         unsafe {
             RegCloseKey(hkey);

@@ -16,6 +16,7 @@ use egui_extras::{Column, TableBuilder};
 use zipcat_core::ArchiveFormat;
 use zipcat_core::fs_nav::format_bytes;
 use zipcat_net::{RemoteEntry, SessionId};
+use zipcat_vc::{VcMountId, is_veracrypt_extension};
 
 use crate::logo;
 use crate::state::{
@@ -23,6 +24,7 @@ use crate::state::{
     reveal_in_explorer,
 };
 use crate::theme::{self, ACCENT, ACCENT_BTN, BLUE, GREEN, PURPLE, Palette, WARN, icon};
+use crate::vc_modals_ui::{VcMkdirModalState, VcModalTab};
 
 const CELL_PAD_X: i8 = 12;
 const HEADER_HEIGHT: f32 = 32.0;
@@ -63,6 +65,18 @@ enum PaneAction {
     RevealOnDisk(PathBuf),
     CopyText(String),
     StartOutboundDrag(String),
+    MountVeraCryptFile(PathBuf),
+    OpenVcHeaderTools(PathBuf),
+    EnterVcDir {
+        mount_id: VcMountId,
+        vc_dir: String,
+    },
+    CloneVcToOtherPane,
+    PromptVcMkdir {
+        mount_id: VcMountId,
+        parent_vc_dir: String,
+    },
+    DismountVc(VcMountId),
 }
 
 #[derive(Clone)]
@@ -327,6 +341,92 @@ fn compute_dual_context(
             move_tip: "Move selected files to the other pane".into(),
             same_server_instant: false,
         }),
+        (PaneLocation::Local { .. }, PaneLocation::VeraCrypt { summary, .. }) => {
+            (!summary.read_only).then(|| DualTransferContext {
+                copy_label: if is_left {
+                    format!("🔒 Encrypt {arrow}")
+                } else {
+                    format!("{arrow} 🔒 Encrypt")
+                },
+                copy_tip: "Encrypt & import selected local items into mounted VeraCrypt volume".into(),
+                move_label: Some(if is_left {
+                    format!("Move {arrow}")
+                } else {
+                    format!("{arrow} Move")
+                }),
+                move_tip: "Encrypt into VeraCrypt volume and remove plaintext source".into(),
+                same_server_instant: false,
+            })
+        }
+        (PaneLocation::VeraCrypt { summary, .. }, PaneLocation::Local { .. }) => {
+            Some(DualTransferContext {
+                copy_label: if is_left {
+                    format!("🔓 Decrypt {arrow}")
+                } else {
+                    format!("{arrow} 🔓 Decrypt")
+                },
+                copy_tip: "Decrypt & extract selected vault items to local folder".into(),
+                move_label: (!summary.read_only).then(|| {
+                    if is_left {
+                        format!("Move {arrow}")
+                    } else {
+                        format!("{arrow} Move")
+                    }
+                }),
+                move_tip: "Extract to local folder and remove from VeraCrypt volume".into(),
+                same_server_instant: false,
+            })
+        }
+        (
+            PaneLocation::VeraCrypt {
+                mount_id: s_id,
+                summary: s_sum,
+                ..
+            },
+            PaneLocation::VeraCrypt {
+                mount_id: d_id,
+                summary: d_sum,
+                ..
+            },
+        ) if !d_sum.read_only => Some(DualTransferContext {
+            copy_label: if is_left {
+                format!("Vault Copy {arrow}")
+            } else {
+                format!("{arrow} Vault Copy")
+            },
+            copy_tip: "Stream directly between mounted encrypted VeraCrypt volumes".into(),
+            move_label: (!s_sum.read_only).then(|| {
+                if s_id == d_id {
+                    if is_left {
+                        format!("⚡ Move {arrow}")
+                    } else {
+                        format!("{arrow} ⚡ Move")
+                    }
+                } else if is_left {
+                    format!("Move {arrow}")
+                } else {
+                    format!("{arrow} Move")
+                }
+            }),
+            move_tip: "Move selected items across encrypted vault folders".into(),
+            same_server_instant: s_id == d_id,
+        }),
+        (PaneLocation::Archive { .. }, PaneLocation::VeraCrypt { summary, .. })
+            if !summary.read_only =>
+        {
+            Some(DualTransferContext {
+                copy_label: if is_left {
+                    format!("Unpack {arrow}")
+                } else {
+                    format!("{arrow} Unpack")
+                },
+                copy_tip: "Extract archive entries directly into the mounted VeraCrypt volume"
+                    .into(),
+                move_label: None,
+                move_tip: String::new(),
+                same_server_instant: false,
+            })
+        }
         _ => None,
     }
 }
@@ -688,6 +788,11 @@ fn render_single_pane(
                     p,
                     actions,
                 );
+            } else if pane.is_veracrypt() {
+                let w = ui.available_width();
+                let (div0, _) = ui.allocate_exact_size(Vec2::new(w, 1.0), Sense::hover());
+                ui.painter().rect_filled(div0, 0.0, p.border_surf);
+                render_vc_connection_strip(ui, pane, p, actions);
             }
 
             // Hairline divider above table
@@ -715,6 +820,9 @@ fn render_single_pane(
                     }
                     PaneLocation::Remote { .. } => {
                         render_remote_table(ui, pane, show_grid, filter, dual_ctx, p, actions);
+                    }
+                    PaneLocation::VeraCrypt { .. } => {
+                        render_vc_table(ui, pane, show_grid, filter, dual_ctx, p, actions);
                     }
                 }
             });
@@ -958,6 +1066,16 @@ fn draw_address_leading_icon(ui: &mut Ui, pane: &ExplorerPane, _p: &Palette) {
     } else if pane.is_remote() {
         let lbl = ui.label(theme::icon_text(ui, icon::LOCK, "🔒", 11.8, GREEN));
         lbl.on_hover_text("Encrypted network connection (SSH2 / TLS)");
+    } else if pane.is_veracrypt() {
+        let lbl = ui.label(theme::icon_text(ui, icon::LOCK, "🔒", 11.8, PURPLE));
+        if let PaneLocation::VeraCrypt { summary, .. } = &pane.location {
+            lbl.on_hover_text(format!(
+                "Mounted VeraCrypt Encrypted Volume\nCipher: {}\nHeader KDF: {}\nFilesystem: {}",
+                summary.cipher.display_name(),
+                summary.kdf.display_name(),
+                summary.filesystem.short_badge()
+            ));
+        }
     } else if pane.is_encrypted_archive() {
         ui.label(theme::icon_text(ui, icon::LOCK, "🔒", 11.8, PURPLE));
     } else if pane.is_in_archive() {
@@ -1296,6 +1414,69 @@ fn render_breadcrumbs_crumbs(
             ui.label(RichText::new("▸").size(10.8).color(p.text_weak));
             let zip_name = remote_zip_path.rsplit('/').next().unwrap_or("archive.zip");
             render_subpath_crumbs(ui, zip_name, subpath, p, actions);
+        }
+        PaneLocation::VeraCrypt {
+            mount_id,
+            summary,
+            vc_dir,
+            ..
+        } => {
+            let root_lbl = if let Some(d) = summary.drive_letter {
+                format!("{d}:\\ ({})", summary.container_name)
+            } else {
+                format!("vc://{}", summary.container_name)
+            };
+            let at_root = vc_dir.is_empty();
+            let r_btn = egui::Button::new(
+                RichText::new(root_lbl)
+                    .size(12.1)
+                    .strong()
+                    .color(if at_root { PURPLE } else { p.text_secondary }),
+            )
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::NONE);
+            if ui.add(r_btn).clicked() {
+                actions.push(PaneAction::FocusThisPane);
+                if !at_root {
+                    actions.push(PaneAction::EnterVcDir {
+                        mount_id: *mount_id,
+                        vc_dir: String::new(),
+                    });
+                }
+            }
+
+            if !at_root {
+                let parts: Vec<&str> = vc_dir.split('/').filter(|s| !s.is_empty()).collect();
+                let mut acc = String::new();
+                for (i, part) in parts.iter().enumerate() {
+                    if !acc.is_empty() {
+                        acc.push('/');
+                    }
+                    acc.push_str(part);
+                    let is_last = i + 1 == parts.len();
+                    ui.label(RichText::new("▸").size(10.8).color(p.text_weak));
+                    let c_btn = egui::Button::new(
+                        RichText::new(*part)
+                            .size(12.2)
+                            .strong()
+                            .color(if is_last {
+                                p.text_primary
+                            } else {
+                                p.text_secondary
+                            }),
+                    )
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::NONE);
+                    let target = acc.clone();
+                    if ui.add(c_btn).clicked() && !is_last {
+                        actions.push(PaneAction::FocusThisPane);
+                        actions.push(PaneAction::EnterVcDir {
+                            mount_id: *mount_id,
+                            vc_dir: target,
+                        });
+                    }
+                }
+            }
         }
     }
 }
@@ -1675,6 +1856,10 @@ fn render_local_table(
                                     actions.push(PaneAction::EnterLocalDir(item.path.clone()));
                                 } else if item.archive_format.is_some() {
                                     actions.push(PaneAction::EnterArchive(item.path.clone()));
+                                } else if is_veracrypt_extension(&item.path) {
+                                    actions.push(PaneAction::MountVeraCryptFile(
+                                        item.path.clone(),
+                                    ));
                                 } else {
                                     actions.push(PaneAction::RevealOnDisk(item.path.clone()));
                                 }
@@ -1708,6 +1893,19 @@ fn render_local_table(
                                                         .size(11.0)
                                                         .strong()
                                                         .color(p.accent_text),
+                                                );
+                                            });
+                                    } else if !item.is_dir && is_veracrypt_extension(&item.path) {
+                                        egui::Frame::new()
+                                            .fill(PURPLE.gamma_multiply(0.16))
+                                            .corner_radius(CornerRadius::same(3))
+                                            .inner_margin(Margin::symmetric(7, 2))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new("VERACRYPT")
+                                                        .size(10.8)
+                                                        .strong()
+                                                        .color(PURPLE),
                                                 );
                                             });
                                     } else {
@@ -1772,6 +1970,25 @@ fn render_local_context_menu(
     } else if item.is_dir {
         if ui.button("Open Folder").clicked() {
             actions.push(PaneAction::EnterLocalDir(item.path.clone()));
+            ui.close();
+        }
+        ui.separator();
+    } else {
+        if ui
+            .button(
+                RichText::new("🔒 Mount as VeraCrypt Volume…")
+                    .strong()
+                    .color(PURPLE),
+            )
+            .clicked()
+        {
+            actions.push(PaneAction::MountVeraCryptFile(item.path.clone()));
+            ui.close();
+        }
+        if is_veracrypt_extension(&item.path)
+            && ui.button("Re-Key / Backup VeraCrypt Header…").clicked()
+        {
+            actions.push(PaneAction::OpenVcHeaderTools(item.path.clone()));
             ui.close();
         }
         ui.separator();
@@ -2777,6 +2994,9 @@ fn local_item_icon(item: &zipcat_core::fs_nav::LocalItem, p: &Palette) -> (char,
     if item.archive_format.is_some() {
         return (icon::ARCHIVE, ACCENT);
     }
+    if is_veracrypt_extension(&item.path) {
+        return (icon::LOCK, PURPLE);
+    }
     classify_filename_icon(&item.name, p)
 }
 
@@ -2983,6 +3203,34 @@ fn apply_pane_action(
         PaneAction::StartOutboundDrag(name) => {
             app.prepare_outbound_drag(is_secondary, &name);
         }
+        PaneAction::MountVeraCryptFile(path) => {
+            app.secondary_focused = is_secondary;
+            app.open_vc_manager(VcModalTab::Mount, Some(path), is_secondary);
+        }
+        PaneAction::OpenVcHeaderTools(path) => {
+            app.secondary_focused = is_secondary;
+            app.open_vc_manager(VcModalTab::HeaderTools, Some(path), is_secondary);
+        }
+        PaneAction::EnterVcDir { mount_id, vc_dir } => {
+            app.secondary_focused = is_secondary;
+            app.navigate_vc_dir(mount_id, vc_dir, is_secondary, true);
+        }
+        PaneAction::CloneVcToOtherPane => {
+            app.clone_vc_to_other_pane(is_secondary);
+        }
+        PaneAction::PromptVcMkdir {
+            mount_id,
+            parent_vc_dir,
+        } => {
+            app.vc_mkdir_modal = Some(VcMkdirModalState {
+                mount_id,
+                parent_vc_dir,
+                folder_name: String::from("new_folder"),
+            });
+        }
+        PaneAction::DismountVc(mount_id) => {
+            app.dismount_vc_volume(mount_id);
+        }
     }
 }
 
@@ -3026,5 +3274,478 @@ fn restore_history_entry(app: &mut ZipCatApp, is_secondary: bool, entry: History
                 app.connect_site(site, Some(remote_dir), is_secondary, false);
             }
         }
+        HistoryEntry::VeraCrypt { mount_id, vc_dir } => {
+            if app.vc.get_volume(mount_id).is_some() {
+                app.navigate_vc_dir(mount_id, vc_dir, is_secondary, false);
+            }
+        }
     }
+}
+
+fn render_vc_connection_strip(
+    ui: &mut Ui,
+    pane: &ExplorerPane,
+    p: &Palette,
+    actions: &mut Vec<PaneAction>,
+) {
+    let PaneLocation::VeraCrypt {
+        mount_id,
+        summary,
+        vc_dir,
+        ..
+    } = &pane.location
+    else {
+        return;
+    };
+    let mid = *mount_id;
+    let cur_vc_dir = vc_dir.clone();
+
+    egui::Frame::new()
+        .fill(p.extreme_bg)
+        .inner_margin(Margin::symmetric(10, 4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+
+                theme::status_dot(ui, PURPLE);
+                ui.label(
+                    RichText::new(format!(
+                        "{} · {} · {}",
+                        summary.cipher.short_badge(),
+                        summary.kdf.short_badge(),
+                        summary.filesystem.short_badge()
+                    ))
+                    .size(11.3)
+                    .strong()
+                    .color(PURPLE),
+                );
+
+                ui.label(RichText::new("·").color(p.text_weak));
+                let mode_tag = summary
+                    .drive_letter
+                    .map(|d| format!("Drive {d}:\\"))
+                    .unwrap_or_else(|| "Zero-Trace In-App".into());
+                ui.label(
+                    RichText::new(mode_tag)
+                        .size(11.4)
+                        .strong()
+                        .color(GREEN),
+                );
+
+                if summary.is_hidden_volume {
+                    egui::Frame::new()
+                        .fill(PURPLE.gamma_multiply(0.18))
+                        .corner_radius(CornerRadius::same(3))
+                        .inner_margin(Margin::symmetric(6, 1))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new("Hidden Vault")
+                                    .size(10.6)
+                                    .strong()
+                                    .color(PURPLE),
+                            );
+                        });
+                } else if summary.hidden_volume_protected {
+                    egui::Frame::new()
+                        .fill(GREEN.gamma_multiply(0.16))
+                        .corner_radius(CornerRadius::same(3))
+                        .inner_margin(Margin::symmetric(6, 1))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new("Hidden Guard Active")
+                                    .size(10.6)
+                                    .strong()
+                                    .color(GREEN),
+                            );
+                        });
+                }
+
+                if summary.read_only {
+                    ui.label(RichText::new("(Read-Only)").size(11.0).color(WARN));
+                }
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+
+                    if ui
+                        .small_button(RichText::new("Dismount").size(11.0).color(theme::BAD))
+                        .on_hover_text("Flush filesystem, unmount drive letter, and zeroize master keys")
+                        .clicked()
+                    {
+                        actions.push(PaneAction::DismountVc(mid));
+                    }
+
+                    if let Some(d) = summary.drive_letter
+                        && ui
+                            .small_button(RichText::new("Explorer").size(11.0))
+                            .on_hover_text(format!("Open mounted {d}:\\ drive in Windows Explorer"))
+                            .clicked()
+                    {
+                        let p_open = if cur_vc_dir.is_empty() {
+                            PathBuf::from(format!("{d}:\\"))
+                        } else {
+                            PathBuf::from(format!("{d}:\\{}", cur_vc_dir.replace('/', "\\")))
+                        };
+                        reveal_in_explorer(&p_open, false);
+                    }
+
+                    if !summary.read_only
+                        && ui
+                            .small_button(RichText::new("+ Folder").size(11.0))
+                            .on_hover_text("Create a new encrypted folder inside this volume")
+                            .clicked()
+                    {
+                        actions.push(PaneAction::PromptVcMkdir {
+                            mount_id: mid,
+                            parent_vc_dir: cur_vc_dir.clone(),
+                        });
+                    }
+
+                    if ui
+                        .small_button(
+                            RichText::new("⇄ Both Panes")
+                                .size(11.0)
+                                .strong()
+                                .color(p.accent_text),
+                        )
+                        .on_hover_text("Browse this mounted VeraCrypt vault in both Dual-Pane views")
+                        .clicked()
+                    {
+                        actions.push(PaneAction::CloneVcToOtherPane);
+                    }
+                });
+            });
+        });
+}
+
+fn render_vc_table(
+    ui: &mut Ui,
+    pane: &mut ExplorerPane,
+    show_grid: bool,
+    filter: &str,
+    dual_ctx: Option<&DualTransferContext>,
+    p: &Palette,
+    actions: &mut Vec<PaneAction>,
+) {
+    let PaneLocation::VeraCrypt {
+        mount_id,
+        summary,
+        vc_dir,
+        items,
+        error,
+    } = &pane.location
+    else {
+        return;
+    };
+
+    if let Some(err) = error {
+        egui::Frame::new()
+            .inner_margin(Margin::same(16))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(format!("Encrypted volume error: {err}")).color(theme::BAD),
+                );
+            });
+        return;
+    }
+
+    let cur_mid = *mount_id;
+    let cipher_badge = summary.cipher.short_badge();
+    let is_ro = summary.read_only;
+    let drive_letter = summary.drive_letter;
+    let container_name = summary.container_name.clone();
+    let at_root = vc_dir.is_empty();
+
+    let mut rows: Vec<_> = items
+        .iter()
+        .filter(|i| filter.is_empty() || i.name.to_ascii_lowercase().contains(filter))
+        .cloned()
+        .collect();
+
+    let sort_col = pane.sort_col;
+    let asc = pane.sort_asc;
+    rows.sort_by(|a, b| {
+        b.is_dir.cmp(&a.is_dir).then_with(|| {
+            let ord = match sort_col {
+                SortCol::Name => a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()),
+                SortCol::Size | SortCol::Packed | SortCol::Ratio => a.size.cmp(&b.size),
+                SortCol::Modified => a.modified.cmp(&b.modified),
+            };
+            if asc { ord } else { ord.reverse() }
+        })
+    });
+
+    let all_checked = !rows.is_empty() && rows.iter().all(|r| pane.checked.contains(&r.name));
+    let mut toggle_all = all_checked;
+    let mut new_sort = None;
+    let mut clicked_focus = None;
+    let mut toggled_check: Option<(String, bool)> = None;
+
+    let avail_w = ui.available_width();
+    let avail_h = ui.available_height();
+    let show_security = avail_w >= 560.0;
+    let show_modified = avail_w >= 430.0;
+    let scale = (avail_w / 960.0).clamp(0.88, 1.28);
+
+    ui.push_id(("vc_tbl", show_security, show_modified), |ui| {
+        let mut builder = TableBuilder::new(ui)
+            .striped(false)
+            .cell_layout(Layout::left_to_right(Align::Center))
+            .min_scrolled_height(avail_h)
+            .max_scroll_height(avail_h)
+            .column(Column::exact(38.0))
+            .column(
+                Column::remainder()
+                    .at_least(180.0)
+                    .clip(true)
+                    .resizable(true),
+            )
+            .column(
+                Column::initial((114.0 * scale).round())
+                    .range(78.0..=250.0)
+                    .clip(true)
+                    .resizable(true),
+            );
+
+        if show_security {
+            builder = builder.column(
+                Column::initial((148.0 * scale).round())
+                    .range(100.0..=260.0)
+                    .clip(true)
+                    .resizable(true),
+            );
+        }
+        if show_modified {
+            builder = builder.column(
+                Column::initial((160.0 * scale).round())
+                    .range(116.0..=270.0)
+                    .clip(true)
+                    .resizable(true),
+            );
+        }
+
+        builder
+            .header(HEADER_HEIGHT, |mut header| {
+                header.col(|ui| {
+                    if checkbox_cell(ui, true, show_grid, p, &mut toggle_all) {
+                        pane.checked.clear();
+                        if toggle_all {
+                            for r in &rows {
+                                pane.checked.insert(r.name.clone());
+                            }
+                        }
+                        actions.push(PaneAction::FocusThisPane);
+                    }
+                });
+                header.col(|ui| {
+                    if header_cell(
+                        ui,
+                        "Name",
+                        false,
+                        Some((sort_col == SortCol::Name, asc)),
+                        p,
+                    )
+                    .clicked()
+                    {
+                        new_sort = Some(SortCol::Name);
+                    }
+                });
+                header.col(|ui| {
+                    if header_cell(ui, "Size", true, Some((sort_col == SortCol::Size, asc)), p)
+                        .clicked()
+                    {
+                        new_sort = Some(SortCol::Size);
+                    }
+                });
+                if show_security {
+                    header.col(|ui| {
+                        header_cell(ui, "XTS Cipher", false, None, p);
+                    });
+                }
+                if show_modified {
+                    header.col(|ui| {
+                        if header_cell(
+                            ui,
+                            "Modified",
+                            true,
+                            Some((sort_col == SortCol::Modified, asc)),
+                            p,
+                        )
+                        .clicked()
+                        {
+                            new_sort = Some(SortCol::Modified);
+                        }
+                    });
+                }
+            })
+            .body(|mut body| {
+                let up_lbl = if at_root {
+                    "..  (Return to local disk — stays mounted)"
+                } else {
+                    ".."
+                };
+                body.row(ROW_HEIGHT, |mut row| {
+                    row.col(|ui| body_cell(ui, false, show_grid, p, |_| {}));
+                    row.col(|ui| {
+                        let resp =
+                            draw_row_name(ui, icon::FOLDER_UP, p.text_weak, up_lbl, false, show_grid, p);
+                        if resp.clicked() || resp.double_clicked() {
+                            actions.push(PaneAction::FocusThisPane);
+                            actions.push(PaneAction::GoUp);
+                        }
+                    });
+                    row.col(|ui| body_cell(ui, true, show_grid, p, |_| {}));
+                    if show_security {
+                        row.col(|ui| body_cell(ui, false, show_grid, p, |_| {}));
+                    }
+                    if show_modified {
+                        row.col(|ui| body_cell(ui, true, show_grid, p, |_| {}));
+                    }
+                });
+
+                for item in &rows {
+                    let is_sel = pane.focused.as_ref() == Some(&item.name)
+                        || pane.checked.contains(&item.name);
+                    let mut is_chk = pane.checked.contains(&item.name);
+
+                    body.row(ROW_HEIGHT, |mut row| {
+                        row.set_selected(is_sel);
+                        row.col(|ui| {
+                            if checkbox_cell(ui, false, show_grid, p, &mut is_chk) {
+                                toggled_check = Some((item.name.clone(), is_chk));
+                            }
+                        });
+                        row.col(|ui| {
+                            let (g, col) = if item.is_dir {
+                                (icon::FOLDER, Color32::from_rgb(235, 179, 68))
+                            } else {
+                                classify_filename_icon(&item.name, p)
+                            };
+                            let resp = draw_row_name(ui, g, col, &item.name, is_sel, show_grid, p);
+                            if resp.clicked() {
+                                clicked_focus = Some(item.name.clone());
+                            }
+                            if drag_threshold_exceeded(&resp, ui) {
+                                actions.push(PaneAction::StartOutboundDrag(item.name.clone()));
+                            }
+                            if resp.double_clicked() {
+                                clicked_focus = Some(item.name.clone());
+                                if item.is_dir {
+                                    actions.push(PaneAction::EnterVcDir {
+                                        mount_id: cur_mid,
+                                        vc_dir: item.full_path.clone(),
+                                    });
+                                } else if let Some(d) = drive_letter {
+                                    let disk_p = PathBuf::from(format!(
+                                        "{d}:\\{}",
+                                        item.full_path.replace('/', "\\")
+                                    ));
+                                    actions.push(PaneAction::RevealOnDisk(disk_p));
+                                } else if dual_ctx.is_some() {
+                                    actions.push(PaneAction::DualTransferCopy);
+                                }
+                            }
+                            resp.context_menu(|ui| {
+                                clicked_focus = Some(item.name.clone());
+                                ui.set_min_width(210.0);
+                                if item.is_dir && ui.button("Open Encrypted Folder").clicked() {
+                                    actions.push(PaneAction::EnterVcDir {
+                                        mount_id: cur_mid,
+                                        vc_dir: item.full_path.clone(),
+                                    });
+                                    ui.close();
+                                }
+                                if let Some(dc) = dual_ctx {
+                                    if ui
+                                        .button(RichText::new(&dc.copy_label).strong().color(ACCENT))
+                                        .clicked()
+                                    {
+                                        actions.push(PaneAction::DualTransferCopy);
+                                        ui.close();
+                                    }
+                                    if let Some(mv) = &dc.move_label
+                                        && ui.button(mv).clicked()
+                                    {
+                                        actions.push(PaneAction::DualTransferMove);
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                }
+                                if let Some(d) = drive_letter
+                                    && ui.button(format!("Reveal on {d}:\\ in Explorer")).clicked()
+                                {
+                                    actions.push(PaneAction::RevealOnDisk(PathBuf::from(
+                                        format!("{d}:\\{}", item.full_path.replace('/', "\\")),
+                                    )));
+                                    ui.close();
+                                }
+                                if ui.button("Copy Vault Path").clicked() {
+                                    let txt = if let Some(d) = drive_letter {
+                                        format!("{d}:\\{}", item.full_path.replace('/', "\\"))
+                                    } else {
+                                        format!("vc://{container_name}/{}", item.full_path)
+                                    };
+                                    actions.push(PaneAction::CopyText(txt));
+                                    ui.close();
+                                }
+                                if !is_ro {
+                                    ui.separator();
+                                    if ui
+                                        .button(
+                                            RichText::new("Delete from Vault").color(theme::BAD),
+                                        )
+                                        .clicked()
+                                    {
+                                        actions.push(PaneAction::DeleteSelected);
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        });
+                        row.col(|ui| {
+                            body_cell(ui, true, show_grid, p, |ui| {
+                                let lbl = if item.is_dir {
+                                    "—".to_owned()
+                                } else {
+                                    format_bytes(item.size)
+                                };
+                                ui.label(RichText::new(lbl).size(12.5).color(p.text_secondary));
+                            });
+                        });
+                        if show_security {
+                            row.col(|ui| {
+                                body_cell(ui, false, show_grid, p, |ui| {
+                                    egui::Frame::new()
+                                        .fill(PURPLE.gamma_multiply(0.16))
+                                        .corner_radius(CornerRadius::same(3))
+                                        .inner_margin(Margin::symmetric(6, 2))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(cipher_badge)
+                                                    .size(10.6)
+                                                    .strong()
+                                                    .color(PURPLE),
+                                            );
+                                        });
+                                });
+                            });
+                        }
+                        if show_modified {
+                            row.col(|ui| {
+                                body_cell(ui, true, show_grid, p, |ui| {
+                                    ui.label(
+                                        RichText::new(&item.modified)
+                                            .size(12.0)
+                                            .color(p.text_weak),
+                                    );
+                                });
+                            });
+                        }
+                    });
+                }
+            });
+    });
+
+    apply_table_state_mutations(pane, new_sort, toggled_check, clicked_focus, actions);
 }

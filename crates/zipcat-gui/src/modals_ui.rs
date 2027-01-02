@@ -22,8 +22,14 @@ pub fn render_modals_and_toast(ctx: &egui::Context, app: &mut ZipCatApp, p: &Pal
         render_toast(ctx, app, p);
         return;
     }
+    if crate::vc_modals_ui::render_top_priority_vc_modal(ctx, app, p) {
+        render_toast(ctx, app, p);
+        return;
+    }
     if app.unlock_modal.is_some() {
         render_unlock_modal(ctx, app, p);
+    } else if app.vc_modal.open {
+        crate::vc_modals_ui::render_vc_manager_modal(ctx, app, p);
     } else if app.site_modal.open {
         crate::net_modals_ui::render_site_manager_modal(ctx, app, p);
     } else if app.compress_modal.open {

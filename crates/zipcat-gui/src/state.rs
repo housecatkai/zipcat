@@ -34,8 +34,13 @@ use zipcat_net::{
     TransferConflictPolicy, TransferRequest, join_remote_path, normalize_remote_path,
     parent_remote_path, parse_remote_uri,
 };
+use zipcat_vc::{
+    CreateContainerOptions, VcEntry, VcManager, VcMountId, VcMountOptions, VcMountSummary,
+    create_veracrypt_container, is_veracrypt_extension,
+};
 
 use crate::theme::AppTheme;
+use crate::vc_modals_ui::{VcMkdirModalState, VcModalState, VcModalTab};
 
 const PREFS_SCHEMA_VERSION: u32 = 4;
 
@@ -234,6 +239,13 @@ pub enum PaneLocation {
         subpath: String,
         passphrase: Option<Passphrase>,
     },
+    VeraCrypt {
+        mount_id: VcMountId,
+        summary: VcMountSummary,
+        vc_dir: String,
+        items: Vec<VcEntry>,
+        error: Option<String>,
+    },
 }
 
 #[derive(Clone)]
@@ -248,6 +260,10 @@ pub enum HistoryEntry {
         session_id: SessionId,
         site: SiteProfile,
         remote_dir: String,
+    },
+    VeraCrypt {
+        mount_id: VcMountId,
+        vc_dir: String,
     },
 }
 
@@ -317,6 +333,21 @@ impl ExplorerPane {
                     format!("{base}::/{subpath}")
                 }
             }
+            PaneLocation::VeraCrypt {
+                summary, vc_dir, ..
+            } => {
+                if let Some(d) = summary.drive_letter {
+                    if vc_dir.is_empty() {
+                        format!("{d}:\\")
+                    } else {
+                        format!("{d}:\\{}", vc_dir.replace('/', "\\"))
+                    }
+                } else if vc_dir.is_empty() {
+                    format!("vc://{}", summary.container_name)
+                } else {
+                    format!("vc://{}/{vc_dir}", summary.container_name)
+                }
+            }
         }
     }
 
@@ -359,6 +390,12 @@ impl ExplorerPane {
                 site: site.clone(),
                 remote_dir: parent_remote_dir.clone(),
             },
+            PaneLocation::VeraCrypt {
+                mount_id, vc_dir, ..
+            } => HistoryEntry::VeraCrypt {
+                mount_id: *mount_id,
+                vc_dir: vc_dir.clone(),
+            },
         }
     }
 
@@ -397,6 +434,31 @@ impl ExplorerPane {
                 .next()
                 .unwrap_or("Remote ZIP")
                 .to_owned(),
+            PaneLocation::VeraCrypt {
+                summary, vc_dir, ..
+            } => {
+                let prefix = summary
+                    .drive_letter
+                    .map(|d| format!("[{d}:] "))
+                    .unwrap_or_default();
+                if vc_dir.is_empty() {
+                    format!("{prefix}{}", summary.container_name)
+                } else {
+                    let leaf = vc_dir.rsplit('/').next().unwrap_or(vc_dir);
+                    format!("{prefix}{leaf}")
+                }
+            }
+        }
+    }
+
+    pub fn is_veracrypt(&self) -> bool {
+        matches!(&self.location, PaneLocation::VeraCrypt { .. })
+    }
+
+    pub fn vc_mount_id(&self) -> Option<VcMountId> {
+        match &self.location {
+            PaneLocation::VeraCrypt { mount_id, .. } => Some(*mount_id),
+            _ => None,
         }
     }
 
@@ -446,7 +508,60 @@ impl ExplorerPane {
                 .parent()
                 .map(Path::to_path_buf)
                 .unwrap_or_else(default_start_dir),
+            PaneLocation::VeraCrypt { summary, .. } => summary
+                .source_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty() && p.exists())
+                .map(Path::to_path_buf)
+                .unwrap_or_else(default_start_dir),
             PaneLocation::Remote { .. } | PaneLocation::RemoteArchive { .. } => default_start_dir(),
+        }
+    }
+
+    pub fn open_vc_loaded(
+        &mut self,
+        summary: VcMountSummary,
+        vc_dir: String,
+        items: Vec<VcEntry>,
+        error: Option<String>,
+        record_history: bool,
+    ) {
+        if record_history {
+            self.push_history();
+        }
+        let clean = vc_dir.trim_matches(['/', '\\']).to_owned();
+        self.focused = items.first().map(|i| i.name.clone());
+        self.checked.clear();
+        self.editing_address = false;
+        self.location = PaneLocation::VeraCrypt {
+            mount_id: summary.id,
+            summary,
+            vc_dir: clean,
+            items,
+            error,
+        };
+        self.address_input = self.display_address();
+    }
+
+    pub fn selected_vc_entries(&self) -> Vec<VcEntry> {
+        let PaneLocation::VeraCrypt { items, .. } = &self.location else {
+            return Vec::new();
+        };
+        if !self.checked.is_empty() {
+            items
+                .iter()
+                .filter(|i| self.checked.contains(&i.name))
+                .cloned()
+                .collect()
+        } else if let Some(foc) = &self.focused {
+            items
+                .iter()
+                .find(|i| &i.name == foc)
+                .cloned()
+                .into_iter()
+                .collect()
+        } else {
+            Vec::new()
         }
     }
 
@@ -663,7 +778,9 @@ impl ExplorerPane {
                 }
                 None
             }
-            PaneLocation::Remote { .. } | PaneLocation::RemoteArchive { .. } => None,
+            PaneLocation::Remote { .. }
+            | PaneLocation::RemoteArchive { .. }
+            | PaneLocation::VeraCrypt { .. } => None,
         }
     }
 }
@@ -687,6 +804,10 @@ pub enum InspectKey {
     RemoteZipEntry {
         session_id: SessionId,
         remote_zip: String,
+        full_path: String,
+    },
+    VeraCryptEntry {
+        mount_id: VcMountId,
         full_path: String,
     },
 }
@@ -765,7 +886,7 @@ impl InspectorData {
         changed
     }
 
-    pub fn update_from_pane(&mut self, pane: &ExplorerPane, net: &NetManager) {
+    pub fn update_from_pane(&mut self, pane: &ExplorerPane, net: &NetManager, vc: &VcManager) {
         match &pane.location {
             PaneLocation::Local { items, .. } => {
                 let Some(foc) = &pane.focused else {
@@ -1057,6 +1178,96 @@ impl InspectorData {
                     );
                 }
             }
+            PaneLocation::VeraCrypt {
+                mount_id,
+                summary,
+                items,
+                ..
+            } => {
+                let Some(foc) = &pane.focused else {
+                    return;
+                };
+                let Some(item) = items.iter().find(|i| &i.name == foc) else {
+                    return;
+                };
+                let new_key = InspectKey::VeraCryptEntry {
+                    mount_id: *mount_id,
+                    full_path: item.full_path.clone(),
+                };
+                if self.key == new_key {
+                    return;
+                }
+                self.key = new_key;
+                self.name = item.name.clone();
+                self.display_path = if let Some(d) = summary.drive_letter {
+                    format!("{d}:\\{}", item.full_path.replace('/', "\\"))
+                } else {
+                    format!("vc://{}/{}", summary.container_name, item.full_path)
+                };
+                self.unpacked_label = if item.is_dir {
+                    "Encrypted Folder".into()
+                } else {
+                    format_bytes(item.size)
+                };
+                self.packed_label = format!(
+                    "{} · {}",
+                    summary.filesystem.short_badge(),
+                    summary.kdf.short_badge()
+                );
+                self.ratio_label = item.modified.clone();
+                self.method_label = format!("XTS · {}", summary.cipher.short_badge());
+                self.filenames_encrypted = true;
+                self.filenames_label = if let Some(d) = summary.drive_letter {
+                    format!("Mounted Drive {d}:\\")
+                } else {
+                    "Zero-Trace In-App Vault".into()
+                };
+                self.badge_encrypted = true;
+                self.badge_label = summary.cipher.short_badge().to_owned();
+                self.crc_label = format!(
+                    "Volume: {} ({} free)",
+                    format_bytes(summary.total_bytes),
+                    format_bytes(summary.free_bytes)
+                );
+                self.sha_label = format!("Header KDF: {}", summary.kdf.short_badge());
+                self.blake_label = if summary.is_hidden_volume {
+                    "Hidden Plausible-Deniability Volume".into()
+                } else if summary.hidden_volume_protected {
+                    "Outer Volume (Hidden Guard Active)".into()
+                } else {
+                    format!("Container: {}", summary.container_name)
+                };
+                self.hash_rx = None;
+
+                if item.is_dir {
+                    self.preview_text = format!(
+                        "Encrypted directory inside {} ({})",
+                        summary.container_name, item.full_path
+                    );
+                    self.preview_rx = None;
+                } else if let Some(vol) = vc.get_volume(*mount_id) {
+                    let vc_path = item.full_path.clone();
+                    let (ptx, prx) = mpsc::channel();
+                    std::thread::spawn(move || {
+                        let txt = match vol.read_preview_bytes(&vc_path, 8 * 1024) {
+                            Ok(bytes) => {
+                                if bytes.contains(&0) {
+                                    format!(
+                                        "[Binary encrypted file — {} bytes previewed in RAM]",
+                                        bytes.len()
+                                    )
+                                } else {
+                                    String::from_utf8_lossy(&bytes).into_owned()
+                                }
+                            }
+                            Err(e) => format!("Preview unavailable: {e}"),
+                        };
+                        let _ = ptx.send(txt);
+                    });
+                    self.preview_text = "Decrypting 8 KiB preview in RAM…".into();
+                    self.preview_rx = Some(prx);
+                }
+            }
         }
     }
 }
@@ -1085,6 +1296,13 @@ pub enum JobCompletion {
         archive_path: PathBuf,
         passphrase: Option<Passphrase>,
         count: usize,
+    },
+    VcContainerCreated {
+        target_path: PathBuf,
+    },
+    VcMounted {
+        summary: VcMountSummary,
+        target_secondary_pane: bool,
     },
 }
 
@@ -1390,6 +1608,10 @@ pub struct ZipCatApp {
     pub pending_both_panes_connect: bool,
     last_transfer_gen: u64,
 
+    pub vc: Arc<VcManager>,
+    pub vc_modal: VcModalState,
+    pub vc_mkdir_modal: Option<VcMkdirModalState>,
+
     pub compress_modal: CompressModalState,
     pub extract_modal: ExtractModalState,
     pub encrypt_modal: EncryptModalState,
@@ -1445,6 +1667,9 @@ impl ZipCatApp {
             transfer_filter: TransferFilterTab::All,
             pending_both_panes_connect: false,
             last_transfer_gen: 0,
+            vc: Arc::new(VcManager::new()),
+            vc_modal: VcModalState::default(),
+            vc_mkdir_modal: None,
             compress_modal: CompressModalState::default(),
             extract_modal: ExtractModalState::default(),
             encrypt_modal: EncryptModalState::default(),
@@ -1747,6 +1972,33 @@ impl ZipCatApp {
             return;
         }
 
+        // 2b. `vc://container/subpath` or `/subpath` typed inside a mounted VeraCrypt pane
+        let cur_vc_id = if pane_is_secondary {
+            self.secondary_pane.vc_mount_id()
+        } else {
+            self.tabs[self.active_tab].vc_mount_id()
+        };
+        if let Some(rest) = trimmed.strip_prefix("vc://") {
+            let (vol_name, sub) = match rest.split_once('/') {
+                Some((v, s)) => (v, s),
+                None => (rest, ""),
+            };
+            if let Some(found) = self
+                .vc
+                .list_mounts()
+                .into_iter()
+                .find(|m| m.container_name.eq_ignore_ascii_case(vol_name))
+            {
+                self.navigate_vc_dir(found.id, sub.to_owned(), pane_is_secondary, true);
+                return;
+            }
+        } else if let Some(mid) = cur_vc_id
+            && trimmed.starts_with('/')
+        {
+            self.navigate_vc_dir(mid, trimmed.to_owned(), pane_is_secondary, true);
+            return;
+        }
+
         // 3. Expand Windows `%ENV%` / `~` and resolve local folder, archive, or `archive.7z\subpath`
         let expanded = expand_windows_env_path(trimmed);
         let candidate = PathBuf::from(&expanded);
@@ -1763,6 +2015,8 @@ impl ZipCatApp {
         if candidate.is_file() {
             if ArchiveFormat::from_path(&candidate).is_some() {
                 self.try_enter_archive(candidate, None, pane_is_secondary);
+            } else if is_veracrypt_extension(&candidate) {
+                self.open_vc_manager(VcModalTab::Mount, Some(candidate), pane_is_secondary);
             } else if let Some(parent) = candidate.parent() {
                 let focus_name = candidate
                     .file_name()
@@ -1877,6 +2131,31 @@ impl ZipCatApp {
                     pane.focused = prev_name;
                 }
             }
+            PaneLocation::VeraCrypt {
+                mount_id,
+                summary,
+                vc_dir,
+                ..
+            } => {
+                let mid = *mount_id;
+                if !vc_dir.is_empty() {
+                    let parent_vc = vc_dir
+                        .rsplit_once('/')
+                        .map(|(p, _)| p.to_owned())
+                        .unwrap_or_default();
+                    self.navigate_vc_dir(mid, parent_vc, pane_is_secondary, true);
+                    return;
+                } else if let Some(parent_dir) = summary
+                    .source_path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty() && p.exists())
+                    .map(Path::to_path_buf)
+                {
+                    let cname = summary.container_name.clone();
+                    pane.navigate_local(parent_dir, true);
+                    pane.focused = Some(cname);
+                }
+            }
             _ => {}
         }
         self.sync_inspector();
@@ -1933,8 +2212,31 @@ impl ZipCatApp {
                     pane.open_archive_loaded(p, summary, sub, pw, false);
                 }
             }
+            PaneLocation::VeraCrypt {
+                mount_id, vc_dir, ..
+            } => {
+                let mid = *mount_id;
+                let dir_c = vc_dir.clone();
+                if let Some(vol) = self.vc.get_volume(mid) {
+                    let prev_foc = pane.focused.clone();
+                    let sum = vol.summary();
+                    match vol.list_entries(&dir_c) {
+                        Ok(items) => pane.open_vc_loaded(sum, dir_c, items, None, false),
+                        Err(e) => {
+                            pane.open_vc_loaded(sum, dir_c, Vec::new(), Some(e.to_string()), false)
+                        }
+                    }
+                    if prev_foc.is_some() {
+                        pane.focused = prev_foc;
+                    }
+                } else {
+                    pane.navigate_local(default_start_dir(), false);
+                }
+            }
             _ => {}
         }
+        // Keep drive list fresh in case a WinFsp drive letter was mounted or dismounted
+        self.drives = list_drives();
     }
 
     /// Execute Dual-Pane transfer from `from_secondary` pane to the opposite pane.
@@ -2167,6 +2469,67 @@ impl ZipCatApp {
                     if is_move { "Moved" } else { "Copied" }
                 ));
             }
+            // 9. Local -> VeraCrypt Vault (Encrypt & Import into Mounted Container)
+            (
+                PaneLocation::Local { .. },
+                PaneLocation::VeraCrypt {
+                    mount_id, vc_dir, ..
+                },
+            ) => {
+                let paths = src_pane.selected_local_paths();
+                let mid = *mount_id;
+                let dst = vc_dir.clone();
+                self.transfer_local_into_vc(paths, mid, dst, is_move);
+            }
+            // 10. VeraCrypt Vault -> Local (Decrypt & Extract to Local Folder)
+            (
+                PaneLocation::VeraCrypt { mount_id, .. },
+                PaneLocation::Local { dir: dst_dir, .. },
+            ) => {
+                let entries = src_pane.selected_vc_entries();
+                let mid = *mount_id;
+                let dst = dst_dir.clone();
+                self.extract_vc_entries_to_local(entries, mid, dst, is_move);
+            }
+            // 11. VeraCrypt Vault -> VeraCrypt Vault (Vault-to-Vault Encrypted Stream!)
+            (
+                PaneLocation::VeraCrypt {
+                    mount_id: src_mid, ..
+                },
+                PaneLocation::VeraCrypt {
+                    mount_id: dst_mid,
+                    vc_dir: dst_vc_dir,
+                    ..
+                },
+            ) => {
+                let entries = src_pane.selected_vc_entries();
+                let s_id = *src_mid;
+                let d_id = *dst_mid;
+                let d_dir = dst_vc_dir.clone();
+                self.transfer_vc_to_vc(entries, s_id, d_id, d_dir, is_move);
+            }
+            // 12. Archive -> VeraCrypt Vault
+            (
+                PaneLocation::Archive {
+                    archive_path,
+                    subpath,
+                    passphrase,
+                    ..
+                },
+                PaneLocation::VeraCrypt {
+                    mount_id,
+                    vc_dir: dst_vc_dir,
+                    ..
+                },
+            ) => {
+                let sel = src_pane.selected_archive_paths();
+                let arch = archive_path.clone();
+                let sub = subpath.clone();
+                let pw = passphrase.clone();
+                let mid = *mount_id;
+                let dst_vc = dst_vc_dir.clone();
+                self.transfer_archive_into_vc(arch, sub, sel, pw, mid, dst_vc);
+            }
             _ => {}
         }
     }
@@ -2177,6 +2540,14 @@ impl ZipCatApp {
         } else if path.is_file() {
             if ArchiveFormat::from_path(&path).is_some() {
                 self.try_enter_archive(path, None, false);
+            } else if is_veracrypt_extension(&path) {
+                if let Some(parent) = path.parent() {
+                    self.tabs[0].navigate_local(parent.to_path_buf(), false);
+                    if let Some(name) = path.file_name() {
+                        self.tabs[0].focused = Some(name.to_string_lossy().into_owned());
+                    }
+                }
+                self.open_vc_manager(VcModalTab::Mount, Some(path), false);
             } else if let Some(parent) = path.parent() {
                 self.tabs[0].navigate_local(parent.to_path_buf(), false);
                 if let Some(name) = path.file_name() {
@@ -2489,11 +2860,11 @@ impl ZipCatApp {
         let pane_is_sec = self.prefs.dual_pane && self.secondary_focused;
         if pane_is_sec {
             self.inspector
-                .update_from_pane(&self.secondary_pane, &self.net);
+                .update_from_pane(&self.secondary_pane, &self.net, &self.vc);
         } else {
             let idx = self.active_tab_index();
             self.inspector
-                .update_from_pane(&self.tabs[idx], &self.net);
+                .update_from_pane(&self.tabs[idx], &self.net, &self.vc);
         }
     }
 
@@ -2526,8 +2897,9 @@ impl ZipCatApp {
                 self.tabs[0].navigate_local(parent, true);
                 self.tabs[0].focused = arch_name;
                 self.sync_inspector();
-            } else if self.tabs[0].is_remote() {
-                self.tabs[0].navigate_local(default_start_dir(), true);
+            } else if self.tabs[0].is_remote() || self.tabs[0].is_veracrypt() {
+                let back_dir = self.tabs[0].base_local_dir();
+                self.tabs[0].navigate_local(back_dir, true);
                 self.sync_inspector();
             }
             return;
@@ -3058,6 +3430,40 @@ impl ZipCatApp {
                 self.sync_inspector();
                 self.show_toast(format!("Deleted {deleted} local item(s)"));
             }
+            PaneLocation::VeraCrypt { mount_id, .. } => {
+                let entries = self.active_pane().selected_vc_entries();
+                if entries.is_empty() {
+                    self.show_toast("Select one or more encrypted vault items to delete");
+                    return;
+                }
+                let Some(vol) = self.vc.get_volume(*mount_id) else {
+                    return;
+                };
+                if vol.is_read_only_mount() {
+                    self.show_toast("Volume is mounted read-only");
+                    return;
+                }
+                let mut deleted = 0usize;
+                let mut last_err = None;
+                for e in entries {
+                    match vol.delete_recursive(&e.full_path) {
+                        Ok(()) => deleted += 1,
+                        Err(err) => last_err = Some(err.to_string()),
+                    }
+                }
+                self.refresh_pane(false);
+                if self.prefs.dual_pane {
+                    self.refresh_pane(true);
+                }
+                self.sync_inspector();
+                if let Some(err) = last_err
+                    && deleted == 0
+                {
+                    self.show_toast(format!("Delete failed: {err}"));
+                } else {
+                    self.show_toast(format!("Deleted {deleted} item(s) from encrypted vault"));
+                }
+            }
         }
     }
 
@@ -3256,6 +3662,75 @@ impl ZipCatApp {
                 });
             }
             PaneLocation::RemoteArchive { .. } => {}
+            PaneLocation::VeraCrypt {
+                mount_id,
+                summary,
+                items,
+                ..
+            } => {
+                let entries: Vec<VcEntry> = if pane.checked.contains(dragged_name) {
+                    pane.selected_vc_entries()
+                } else {
+                    items
+                        .iter()
+                        .find(|i| i.name == dragged_name)
+                        .cloned()
+                        .into_iter()
+                        .collect()
+                };
+                if entries.is_empty() {
+                    return;
+                }
+
+                // Fast zero-staging path: when mounted to a real WinFsp Windows drive letter (`Z:\`),
+                // hand Windows Explorer direct `CF_HDROP` paths on `Z:\` so zero temp disk is touched!
+                if let Some(drive_letter) = summary.drive_letter {
+                    let direct_paths: Vec<PathBuf> = entries
+                        .iter()
+                        .map(|e| {
+                            PathBuf::from(format!(
+                                "{drive_letter}:\\{}",
+                                e.full_path.replace('/', "\\")
+                            ))
+                        })
+                        .collect();
+                    self.pending_outbound_drag =
+                        Some(zipcat_sys::OutboundDragSource::LocalPaths(direct_paths));
+                    return;
+                }
+
+                // Zero-Driver In-App Vault mode: stream lazily via `VirtualItems` only when dropped!
+                let Some(vol) = self.vc.get_volume(*mount_id) else {
+                    return;
+                };
+                let descriptors: Vec<zipcat_sys::VirtualDragItem> = entries
+                    .iter()
+                    .map(|e| zipcat_sys::VirtualDragItem {
+                        relative_path: e.name.clone(),
+                        is_dir: e.is_dir,
+                        size: e.size,
+                    })
+                    .collect();
+                let top_level_names: Vec<String> =
+                    entries.iter().map(|e| e.name.clone()).collect();
+
+                let materializer: zipcat_sys::drag_out::DragMaterializer = Arc::new(move || {
+                    let staging = zipcat_sys::create_ephemeral_drag_dir()
+                        .map_err(|e| format!("Failed to create drag staging dir: {e}"))?;
+                    for ent in &entries {
+                        let dst = staging.join(&ent.name);
+                        vol.extract_file_to_exact_path(&ent.full_path, &dst)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    Ok(staging)
+                });
+
+                self.pending_outbound_drag = Some(zipcat_sys::OutboundDragSource::VirtualItems {
+                    descriptors,
+                    top_level_names,
+                    materializer,
+                });
+            }
         }
     }
 
@@ -3641,6 +4116,40 @@ impl ZipCatApp {
                     self.try_enter_archive(archive_path, passphrase, is_sec);
                     self.show_toast(format!("Encrypted {count} file(s) with AES-256"));
                 }
+                Ok(JobCompletion::VcContainerCreated { target_path }) => {
+                    self.refresh_pane(false);
+                    if self.prefs.dual_pane {
+                        self.refresh_pane(true);
+                    }
+                    self.sync_inspector();
+                    let name = target_path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "container.hc".into());
+                    let is_sec = self.prefs.dual_pane && self.secondary_focused;
+                    self.open_vc_manager(VcModalTab::Mount, Some(target_path), is_sec);
+                    self.show_toast(format!(
+                        "Created VeraCrypt container {name} — enter password to mount"
+                    ));
+                }
+                Ok(JobCompletion::VcMounted {
+                    summary,
+                    target_secondary_pane,
+                }) => {
+                    self.drives = list_drives();
+                    self.open_mounted_vc_in_pane(summary.id, target_secondary_pane);
+                    let mode_lbl = summary
+                        .drive_letter
+                        .map(|d| format!("on {d}:\\ + In-App"))
+                        .unwrap_or_else(|| "in Zero-Trace Vault Mode".into());
+                    self.show_toast(format!(
+                        "Mounted {} {mode_lbl} ({} · {} · {})",
+                        summary.container_name,
+                        summary.cipher.short_badge(),
+                        summary.kdf.short_badge(),
+                        summary.filesystem.short_badge()
+                    ));
+                }
                 Err(ZipCatError::Cancelled) => {
                     self.show_toast("Operation cancelled");
                 }
@@ -3654,6 +4163,523 @@ impl ZipCatApp {
         }
 
         let _ = join_remote_path;
+    }
+
+    // ========================================================================
+    // VeraCrypt Encrypted Containers & Drives Lifecycle + Dual-Pane Transfers
+    // ========================================================================
+
+    pub fn open_vc_manager(
+        &mut self,
+        tab: VcModalTab,
+        prefill_container: Option<PathBuf>,
+        target_secondary_pane: bool,
+    ) {
+        self.vc_modal.refresh_system_probes();
+        self.vc_modal.tab = tab;
+        self.vc_modal.target_secondary_pane = target_secondary_pane;
+        self.vc_modal.error = None;
+        self.vc_modal.info_msg = None;
+
+        if let Some(path) = prefill_container {
+            let s = path.display().to_string();
+            self.vc_modal.use_partition = false;
+            self.vc_modal.target_path_input = s.clone();
+            self.vc_modal.header_volume_path = s;
+            self.vc_modal.focus_password_on_open = tab == VcModalTab::Mount;
+        } else if self.vc_modal.target_path_input.is_empty() {
+            let base = self.active_pane().base_local_dir();
+            self.vc_modal.create_target_path = base.join("vault.hc").display().to_string();
+        }
+        self.vc_modal.open = true;
+    }
+
+    pub fn open_mounted_vc_in_pane(&mut self, mount_id: VcMountId, pane_is_secondary: bool) {
+        let Some(vol) = self.vc.get_volume(mount_id) else {
+            return;
+        };
+        let summary = vol.summary();
+        let (items, err) = match vol.list_entries("") {
+            Ok(list) => (list, None),
+            Err(e) => (Vec::new(), Some(e.to_string())),
+        };
+        let idx = self.active_tab_index();
+        let pane = if pane_is_secondary {
+            &mut self.secondary_pane
+        } else {
+            &mut self.tabs[idx]
+        };
+        pane.open_vc_loaded(summary, String::new(), items, err, true);
+        self.sync_inspector();
+    }
+
+    pub fn navigate_vc_dir(
+        &mut self,
+        mount_id: VcMountId,
+        vc_dir: String,
+        pane_is_secondary: bool,
+        record_history: bool,
+    ) {
+        let Some(vol) = self.vc.get_volume(mount_id) else {
+            return;
+        };
+        let clean = vc_dir.trim_matches(['/', '\\']).to_owned();
+        let summary = vol.summary();
+        let (items, err) = match vol.list_entries(&clean) {
+            Ok(list) => (list, None),
+            Err(e) => (Vec::new(), Some(e.to_string())),
+        };
+        let idx = self.active_tab_index();
+        let pane = if pane_is_secondary {
+            &mut self.secondary_pane
+        } else {
+            &mut self.tabs[idx]
+        };
+        pane.open_vc_loaded(summary, clean, items, err, record_history);
+        self.sync_inspector();
+    }
+
+    pub fn clone_vc_to_other_pane(&mut self, from_secondary: bool) {
+        let idx = self.active_tab_index();
+        let src_pane = if from_secondary {
+            &self.secondary_pane
+        } else {
+            &self.tabs[idx]
+        };
+        let PaneLocation::VeraCrypt {
+            mount_id, vc_dir, ..
+        } = &src_pane.location
+        else {
+            return;
+        };
+        let mid = *mount_id;
+        let dir_c = vc_dir.clone();
+        if !self.prefs.dual_pane {
+            self.prefs.dual_pane = true;
+            self.prefs.save();
+        }
+        self.navigate_vc_dir(mid, dir_c, !from_secondary, true);
+        self.show_toast("Opened mounted VeraCrypt vault in both Dual-Pane views");
+    }
+
+    pub fn dismount_vc_volume(&mut self, mount_id: VcMountId) {
+        // Return any tab/pane viewing this volume back to its parent local directory first
+        for tab in &mut self.tabs {
+            if tab.vc_mount_id() == Some(mount_id) {
+                let back_dir = tab.base_local_dir();
+                tab.navigate_local(back_dir, false);
+            }
+        }
+        if self.secondary_pane.vc_mount_id() == Some(mount_id) {
+            let back_dir = self.secondary_pane.base_local_dir();
+            self.secondary_pane.navigate_local(back_dir, false);
+        }
+
+        if self.vc.dismount(mount_id) {
+            self.drives = list_drives();
+            self.sync_inspector();
+            self.show_toast("Dismounted VeraCrypt volume and zeroized master keys");
+        }
+    }
+
+    pub fn emergency_dismount_all_vc(&mut self) {
+        for tab in &mut self.tabs {
+            if tab.is_veracrypt() {
+                let back_dir = tab.base_local_dir();
+                tab.navigate_local(back_dir, false);
+            }
+        }
+        if self.secondary_pane.is_veracrypt() {
+            let back_dir = self.secondary_pane.base_local_dir();
+            self.secondary_pane.navigate_local(back_dir, false);
+        }
+        let count = self.vc.dismount_all();
+        self.drives = list_drives();
+        self.sync_inspector();
+        if count > 0 {
+            self.show_toast(format!(
+                "Emergency Dismount complete — closed {count} volume(s) and zeroized all master keys"
+            ));
+        } else {
+            self.show_toast("No VeraCrypt volumes are currently mounted");
+        }
+    }
+
+    pub fn spawn_vc_mount_job(&mut self, opts: VcMountOptions, target_secondary_pane: bool) {
+        if self.job.is_some() {
+            self.show_toast("Another operation is already running");
+            return;
+        }
+        let name = opts
+            .target_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| opts.target_path.display().to_string());
+        let vc = Arc::clone(&self.vc);
+        let tracker = ProgressTracker::new();
+        tracker.set_phase("Deriving Argon2id / PBKDF2 header keys…");
+        tracker.set_current_item(name.clone());
+        let (tx, rx) = mpsc::channel();
+
+        std::thread::spawn(move || {
+            let res = vc
+                .mount(&opts)
+                .map(|summary| JobCompletion::VcMounted {
+                    summary,
+                    target_secondary_pane,
+                })
+                .map_err(|e| ZipCatError::Encryption(e.to_string()));
+            let _ = tx.send(res);
+        });
+
+        self.job = Some(RunningJob {
+            title: format!("Unlocking VeraCrypt volume {name}…"),
+            tracker,
+            rx,
+        });
+    }
+
+    pub fn spawn_vc_create_job(&mut self, opts: CreateContainerOptions) {
+        if self.job.is_some() {
+            self.show_toast("Another operation is already running");
+            return;
+        }
+        let target_path = opts.target_path.clone();
+        let name = target_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "vault.hc".into());
+        let badge = opts.cipher.short_badge();
+        let tracker = ProgressTracker::new();
+        let t_clone = Arc::clone(&tracker);
+        let (tx, rx) = mpsc::channel();
+
+        std::thread::spawn(move || {
+            let res = create_veracrypt_container(&opts, Some(&t_clone))
+                .map(|()| JobCompletion::VcContainerCreated { target_path })
+                .map_err(|e| match e {
+                    zipcat_vc::VcError::Cancelled => ZipCatError::Cancelled,
+                    other => ZipCatError::Codec(other.to_string()),
+                });
+            let _ = tx.send(res);
+        });
+
+        self.job = Some(RunningJob {
+            title: format!("Creating VeraCrypt container {name} ({badge})…"),
+            tracker,
+            rx,
+        });
+    }
+
+    pub fn transfer_local_into_vc(
+        &mut self,
+        local_paths: Vec<PathBuf>,
+        mount_id: VcMountId,
+        dest_vc_dir: String,
+        delete_source_after: bool,
+    ) {
+        if local_paths.is_empty() {
+            self.show_toast("Select local files or folders to import into vault");
+            return;
+        }
+        if self.job.is_some() {
+            self.show_toast("Another operation is already running");
+            return;
+        }
+        let Some(vol) = self.vc.get_volume(mount_id) else {
+            return;
+        };
+        if vol.is_read_only_mount() {
+            self.show_toast("Target VeraCrypt volume is mounted read-only");
+            return;
+        }
+
+        let tracker = ProgressTracker::new();
+        let t_clone = Arc::clone(&tracker);
+        let (tx, rx) = mpsc::channel();
+
+        std::thread::spawn(move || {
+            let res: Result<JobCompletion, ZipCatError> = (|| {
+                let total_bytes: u64 = local_paths.iter().map(|p| sum_local_bytes(p)).sum();
+                t_clone.set_totals(local_paths.len() as u64, total_bytes);
+                t_clone.set_phase("Encrypting into VeraCrypt container…");
+                let mut count = 0usize;
+                for src in &local_paths {
+                    vol.import_local_path(src, &dest_vc_dir, Some(&t_clone))
+                        .map_err(|e| match e {
+                            zipcat_vc::VcError::Cancelled => ZipCatError::Cancelled,
+                            other => ZipCatError::Codec(other.to_string()),
+                        })?;
+                    if delete_source_after {
+                        if src.is_dir() {
+                            let _ = fs::remove_dir_all(src);
+                        } else {
+                            let _ = fs::remove_file(src);
+                        }
+                    }
+                    count += 1;
+                }
+                Ok(JobCompletion::Modified {
+                    message: format!(
+                        "{} {count} item(s) into VeraCrypt vault",
+                        if delete_source_after {
+                            "Moved"
+                        } else {
+                            "Encrypted"
+                        }
+                    ),
+                })
+            })();
+            let _ = tx.send(res);
+        });
+
+        self.job = Some(RunningJob {
+            title: "Encrypting files into VeraCrypt volume…".into(),
+            tracker,
+            rx,
+        });
+    }
+
+    pub fn extract_vc_entries_to_local(
+        &mut self,
+        entries: Vec<VcEntry>,
+        mount_id: VcMountId,
+        local_dest_dir: PathBuf,
+        delete_from_vc_after: bool,
+    ) {
+        if entries.is_empty() {
+            self.show_toast("Select vault files or folders to extract");
+            return;
+        }
+        if self.job.is_some() {
+            self.show_toast("Another operation is already running");
+            return;
+        }
+        let Some(vol) = self.vc.get_volume(mount_id) else {
+            return;
+        };
+
+        let tracker = ProgressTracker::new();
+        let t_clone = Arc::clone(&tracker);
+        let (tx, rx) = mpsc::channel();
+
+        std::thread::spawn(move || {
+            let res: Result<JobCompletion, ZipCatError> = (|| {
+                let total_bytes: u64 = entries.iter().map(|e| e.size).sum();
+                t_clone.set_totals(entries.len() as u64, total_bytes);
+                t_clone.set_phase("Decrypting from VeraCrypt container…");
+                let mut count = 0usize;
+                for ent in &entries {
+                    vol.extract_to_local_dir(&ent.full_path, &local_dest_dir, Some(&t_clone))
+                        .map_err(|e| match e {
+                            zipcat_vc::VcError::Cancelled => ZipCatError::Cancelled,
+                            other => ZipCatError::Codec(other.to_string()),
+                        })?;
+                    if delete_from_vc_after && !vol.is_read_only_mount() {
+                        let _ = vol.delete_recursive(&ent.full_path);
+                    }
+                    count += 1;
+                }
+                Ok(JobCompletion::Modified {
+                    message: format!(
+                        "{} {count} item(s) to {}",
+                        if delete_from_vc_after {
+                            "Moved"
+                        } else {
+                            "Decrypted"
+                        },
+                        local_dest_dir.display()
+                    ),
+                })
+            })();
+            let _ = tx.send(res);
+        });
+
+        self.job = Some(RunningJob {
+            title: "Decrypting files from VeraCrypt volume…".into(),
+            tracker,
+            rx,
+        });
+    }
+
+    fn transfer_vc_to_vc(
+        &mut self,
+        entries: Vec<VcEntry>,
+        src_mount_id: VcMountId,
+        dst_mount_id: VcMountId,
+        dst_vc_dir: String,
+        is_move: bool,
+    ) {
+        if entries.is_empty() {
+            self.show_toast("Select vault items to copy");
+            return;
+        }
+        let (Some(src_vol), Some(dst_vol)) = (
+            self.vc.get_volume(src_mount_id),
+            self.vc.get_volume(dst_mount_id),
+        ) else {
+            return;
+        };
+        if dst_vol.is_read_only_mount() {
+            self.show_toast("Destination VeraCrypt volume is read-only");
+            return;
+        }
+
+        // Same mounted volume + Move => instant in-filesystem rename!
+        if src_mount_id == dst_mount_id && is_move {
+            let mut moved = 0usize;
+            for ent in &entries {
+                let target = if dst_vc_dir.is_empty() {
+                    ent.name.clone()
+                } else {
+                    format!("{}/{name}", dst_vc_dir.trim_matches('/'), name = ent.name)
+                };
+                if src_vol.rename_entry(&ent.full_path, &target).is_ok() {
+                    moved += 1;
+                }
+            }
+            self.refresh_pane(false);
+            self.refresh_pane(true);
+            self.show_toast(format!("Moved {moved} item(s) inside encrypted vault"));
+            return;
+        }
+
+        if self.job.is_some() {
+            self.show_toast("Another operation is already running");
+            return;
+        }
+        let tracker = ProgressTracker::new();
+        let t_clone = Arc::clone(&tracker);
+        let (tx, rx) = mpsc::channel();
+
+        std::thread::spawn(move || {
+            let res: Result<JobCompletion, ZipCatError> = (|| {
+                let staging = zipcat_sys::create_ephemeral_drag_dir()
+                    .map_err(|e| ZipCatError::Io(std::io::Error::other(e.to_string())))?;
+                t_clone.set_totals(entries.len() as u64, entries.iter().map(|e| e.size).sum());
+                t_clone.set_phase("Relaying between encrypted VeraCrypt volumes…");
+                let mut count = 0usize;
+                for ent in &entries {
+                    let local_tmp = match src_vol.extract_to_local_dir(
+                        &ent.full_path,
+                        &staging,
+                        Some(&t_clone),
+                    ) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            let _ = fs::remove_dir_all(&staging);
+                            return Err(ZipCatError::Codec(e.to_string()));
+                        }
+                    };
+                    if let Err(e) = dst_vol.import_local_path(&local_tmp, &dst_vc_dir, None) {
+                        let _ = fs::remove_dir_all(&staging);
+                        return Err(ZipCatError::Codec(e.to_string()));
+                    }
+                    let _ = if local_tmp.is_dir() {
+                        fs::remove_dir_all(&local_tmp)
+                    } else {
+                        fs::remove_file(&local_tmp)
+                    };
+                    if is_move && !src_vol.is_read_only_mount() {
+                        let _ = src_vol.delete_recursive(&ent.full_path);
+                    }
+                    count += 1;
+                }
+                let _ = fs::remove_dir_all(&staging);
+                Ok(JobCompletion::Modified {
+                    message: format!("Transferred {count} item(s) between encrypted vaults"),
+                })
+            })();
+            let _ = tx.send(res);
+        });
+
+        self.job = Some(RunningJob {
+            title: "Transferring between VeraCrypt volumes…".into(),
+            tracker,
+            rx,
+        });
+    }
+
+    fn transfer_archive_into_vc(
+        &mut self,
+        archive_path: PathBuf,
+        subpath: String,
+        selected_paths: Vec<String>,
+        passphrase: Option<Passphrase>,
+        dst_mount_id: VcMountId,
+        dst_vc_dir: String,
+    ) {
+        if self.job.is_some() {
+            self.show_toast("Another operation is already running");
+            return;
+        }
+        let Some(dst_vol) = self.vc.get_volume(dst_mount_id) else {
+            return;
+        };
+        if dst_vol.is_read_only_mount() {
+            self.show_toast("Destination VeraCrypt volume is read-only");
+            return;
+        }
+
+        let tracker = ProgressTracker::new();
+        let t_clone = Arc::clone(&tracker);
+        let (tx, rx) = mpsc::channel();
+
+        std::thread::spawn(move || {
+            let res: Result<JobCompletion, ZipCatError> = (|| {
+                let staging = zipcat_sys::create_ephemeral_drag_dir()
+                    .map_err(|e| ZipCatError::Io(std::io::Error::other(e.to_string())))?;
+                let opts = ExtractOptions {
+                    overwrite: OverwriteMode::Overwrite,
+                    preserve_motw: false,
+                    selected_paths: (!selected_paths.is_empty()).then_some(selected_paths),
+                    strip_prefix: (!subpath.is_empty()).then_some(subpath),
+                };
+                let count = match extract_archive_with_options(
+                    &archive_path,
+                    &staging,
+                    passphrase.as_ref(),
+                    &opts,
+                    Some(&t_clone),
+                ) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        let _ = fs::remove_dir_all(&staging);
+                        return Err(e);
+                    }
+                };
+                t_clone.set_phase("Encrypting extracted entries into VeraCrypt vault…");
+                if let Ok(rd) = fs::read_dir(&staging) {
+                    for ent in rd.flatten() {
+                        if let Err(e) = dst_vol.import_local_path(&ent.path(), &dst_vc_dir, None) {
+                            let _ = fs::remove_dir_all(&staging);
+                            return Err(ZipCatError::Codec(e.to_string()));
+                        }
+                    }
+                }
+                let _ = fs::remove_dir_all(&staging);
+                Ok(JobCompletion::Modified {
+                    message: format!("Unpacked {count} archive entry/entries into VeraCrypt vault"),
+                })
+            })();
+            let _ = tx.send(res);
+        });
+
+        self.job = Some(RunningJob {
+            title: "Unpacking archive into VeraCrypt volume…".into(),
+            tracker,
+            rx,
+        });
+    }
+}
+
+fn sum_local_bytes(path: &Path) -> u64 {
+    if path.is_file() {
+        fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+    } else if let Ok(rd) = fs::read_dir(path) {
+        rd.flatten().map(|e| sum_local_bytes(&e.path())).sum()
+    } else {
+        0
     }
 }
 

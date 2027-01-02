@@ -18,6 +18,7 @@ clap.workspace = true
 zipcat-core.workspace = true
 zipcat-net.workspace = true
 zipcat-sys.workspace = true
+zipcat-vc.workspace = true
 
 [lints]
 workspace = true

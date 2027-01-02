@@ -160,11 +160,11 @@ pub fn render_titlebar(ui: &mut Ui, ctx: &egui::Context, app: &mut ZipCatApp, p:
                 for (idx, tab) in app.tabs.iter().enumerate() {
                     let is_active = idx == active_idx;
                     let title = tab.tab_title();
-                    let is_enc = tab.is_encrypted_archive();
+                    let is_enc = tab.is_encrypted_archive() || tab.is_veracrypt();
                     let is_arch = tab.is_in_archive();
                     let is_remote = tab.is_remote();
                     let is_unenc_remote = tab.is_unencrypted_remote();
-                    let closable = tab_count > 1 || is_arch || is_remote;
+                    let closable = tab_count > 1 || is_arch || is_remote || tab.is_veracrypt();
 
                     let tab_resp = draw_titlebar_tab(
                         ui,
@@ -568,6 +568,29 @@ pub fn render_action_ribbon(ui: &mut Ui, ctx: &egui::Context, app: &mut ZipCatAp
                     app.open_site_manager();
                 }
 
+                let vc_mounts = app.vc.list_mounts();
+                let vc_lbl = if vc_mounts.is_empty() {
+                    "Vaults".to_owned()
+                } else {
+                    format!("Vaults ({})", vc_mounts.len())
+                };
+                if theme::ghost_action_button(
+                    ui,
+                    true,
+                    Some(icon::LOCK),
+                    Some(PURPLE),
+                    &vc_lbl,
+                    p,
+                )
+                .on_hover_text(
+                    "VeraCrypt Encrypted Containers & Drives — Create, Mount, Re-Key (Ctrl+M · Dismount All Ctrl+Shift+D)",
+                )
+                .clicked()
+                {
+                    let is_sec = app.prefs.dual_pane && app.secondary_focused;
+                    app.open_vc_manager(crate::vc_modals_ui::VcModalTab::Mount, None, is_sec);
+                }
+
                 // Right side: Compact Pill Toggles (Inspector, Transfers, Dual Pane) + Recessed Filter Box
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -752,6 +775,21 @@ pub fn render_sidebar(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
                 app.open_site_manager();
             }
 
+            if theme::sidebar_nav_item(
+                ui,
+                app.vc_modal.open,
+                collapsed,
+                icon::LOCK,
+                PURPLE,
+                "VeraCrypt Vaults…",
+                p,
+            )
+            .clicked()
+            {
+                let is_sec = app.prefs.dual_pane && app.secondary_focused;
+                app.open_vc_manager(crate::vc_modals_ui::VcModalTab::Mount, None, is_sec);
+            }
+
             ui.add_space(8.0);
             let (div_top, _) =
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
@@ -797,6 +835,22 @@ pub fn render_sidebar(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
                 {
                     app.active_pane_mut().navigate_local(place.path.clone(), true);
                     app.sync_inspector();
+                }
+            }
+
+            let cur_vc_mount = app.active_pane().vc_mount_id();
+            for m in app.vc.list_mounts() {
+                let is_here = cur_vc_mount == Some(m.id);
+                let label = if let Some(d) = m.drive_letter {
+                    format!("Vault ({d}:) {}", m.container_name)
+                } else {
+                    format!("Vault · {}", m.container_name)
+                };
+                if theme::sidebar_nav_item(ui, is_here, collapsed, icon::LOCK, PURPLE, &label, p)
+                    .clicked()
+                {
+                    let is_sec = app.prefs.dual_pane && app.secondary_focused;
+                    app.open_mounted_vc_in_pane(m.id, is_sec);
                 }
             }
 
@@ -940,6 +994,33 @@ pub fn render_statusbar(ui: &mut Ui, app: &ZipCatApp, p: &Palette) {
                 ),
                 String::new(),
                 !site.protocol.is_encrypted(),
+            )
+        }
+        PaneLocation::VeraCrypt { summary, items, .. } => {
+            let total_bytes: u64 = items.iter().filter(|i| !i.is_dir).map(|i| i.size).sum();
+            let sel = if !app.active_pane().checked.is_empty() {
+                format!("{} selected", app.active_pane().checked.len())
+            } else if let Some(f) = &app.active_pane().focused {
+                format!("Selected: {f}")
+            } else {
+                String::new()
+            };
+            let mode = summary
+                .drive_letter
+                .map(|d| format!("{d}:\\"))
+                .unwrap_or_else(|| "In-App Vault".into());
+            (
+                format!(
+                    "VeraCrypt ({mode}) · {} · {} · {} · {} items ({}) · {} free",
+                    summary.cipher.short_badge(),
+                    summary.kdf.short_badge(),
+                    summary.filesystem.short_badge(),
+                    items.len(),
+                    format_bytes(total_bytes),
+                    format_bytes(summary.free_bytes)
+                ),
+                sel,
+                false,
             )
         }
     };

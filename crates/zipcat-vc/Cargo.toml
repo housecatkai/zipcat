@@ -1,0 +1,37 @@
+[package]
+name = "zipcat-vc"
+description = "Pure-Rust VeraCrypt 1.26+ encrypted container & drive engine (15 XTS cipher suites, Argon2id + PBKDF2-HMAC, keyfiles, PIM, hidden volumes, FAT32/exFAT/NTFS, and WinFsp drive-letter mounting)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+aes.workspace = true
+argon2.workspace = true
+blake2.workspace = true
+camellia.workspace = true
+cipher.workspace = true
+crc32fast.workspace = true
+fatfs.workspace = true
+hmac.workspace = true
+kuznyechik.workspace = true
+ntfs.workspace = true
+pbkdf2.workspace = true
+rand.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serpent.workspace = true
+sha2.workspace = true
+streebog.workspace = true
+thiserror.workspace = true
+twofish.workspace = true
+whirlpool.workspace = true
+zeroize.workspace = true
+zipcat-core.workspace = true
+zipcat-sys.workspace = true
+
+[lints]
+workspace = true

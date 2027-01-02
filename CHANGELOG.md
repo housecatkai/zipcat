@@ -2,6 +2,19 @@
 
 All notable changes to **ZipCat** will be documented in this file.
 
+## [1.4.0]
+
+### Added
+- **VeraCrypt `1.26+` Encrypted File Containers & Drives (`crates/zipcat-vc`)**:
+  - **All 15 Official VeraCrypt XTS Cipher Suites**: Multi-threaded IEEE P1619 XTS-128 block engine (`rayon` parallel 512-byte data units) supporting all 5 single ciphers (`AES-256`, `Serpent-256`, `Twofish-256`, `Camellia-256`, `Kuznyechik-256`), all 5 two-way cascades (`AES(Twofish)`, `Serpent(AES)`, `Twofish(Serpent)`, `Camellia(Kuznyechik)`, `Camellia(Serpent)`), and all 5 three-way cascades (`AES(Twofish(Serpent))`, `Serpent(Twofish(AES))`, `Kuznyechik(Twofish(Camellia))`, `Kuznyechik(Serpent(Camellia))`, `Twofish(Camellia(AES))`), plus an in-app **1-Click Multi-Core 15-Cipher Benchmark** (`MiB/s`).
+  - **All 6 Official VeraCrypt KDFs, Keyfiles, PIM & Legacy TrueCrypt Mode**: Memory-hard **Argon2id** (`VeraCrypt 1.26.20+` PIM memory/time formulas, `416 MiB` default) and **PBKDF2-HMAC** (`SHA-512`, `SHA-256`, `BLAKE2s-256`, `Whirlpool`, `Streebog-512`), 64-byte CRC-32 feedback **Keyfile Pool** mixer + CSPRNG/mouse-entropy keyfile generator, custom **PIM**, automatic KDF + cipher detection, and opt-in read-only **Legacy TrueCrypt (`TRUE`)** volume compatibility.
+  - **Dual-Mode Mounting (Windows Drive Letters + Zero-Driver In-App Vault Mode)**:
+    1. **Real Windows Drive Letter Mount (`D:`–`Z:`)**: Dynamically loads installed **WinFsp** (`winfsp-x64.dll`) at runtime with zero compile/link dependency (preserving 100% single-file portability) to expose decrypted containers and partitions directly in Windows Explorer and all Windows apps.
+    2. **Zero-Driver In-App Vault Mount**: Mounts and browses containers directly inside ZipCat's Single/Dual-Pane Explorer (`vc://...`) with zero kernel drivers or admin privileges, full `Local ↔ VeraCrypt`, `VeraCrypt ↔ VeraCrypt`, and `Archive → VeraCrypt` transfers, in-RAM Quick Preview, and **Outbound Windows Explorer OLE Drag-and-Drop**.
+  - **Pure-Rust Inner Filesystems**: Full Read/Write + Formatter for **exFAT** (files `> 4 GiB`, compressed 65,536-entry Unicode Up-case Table, `NoFatChain` & FAT chains) and **FAT16/FAT32**, plus pure-Rust Read/Browse/Extract support for existing **NTFS** VeraCrypt containers and raw Windows partitions (`\\?\Volume{GUID}`).
+  - **Plausible-Deniability Hidden Volumes, Header Re-Keying & Memory Hardening**: Create dual Outer + Hidden `.hc` containers, mount outer volumes with **Hidden Volume Protection** write guards, instantly re-key volume passwords/KDFs/PIM without re-encrypting volume sectors, export/restore `128 KiB` `.vhb` header backups, lock active master keys in non-pageable RAM via Win32 `VirtualLock`, and press **`Ctrl+Shift+D`** anytime for **Emergency Dismount All**.
+  - **`zc vc` CLI Suite**: `zc vc create`, `zc vc info`, `zc vc ls`, `zc vc get`, `zc vc put`, `zc vc mount`, `zc vc rekey`, `zc vc keyfile`, and `zc vc bench`.
+
 ## [1.3.2]
 
 ### Changed

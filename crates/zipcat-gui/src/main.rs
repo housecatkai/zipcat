@@ -9,6 +9,7 @@ mod pane_ui;
 mod state;
 mod theme;
 mod transfer_ui;
+mod vc_modals_ui;
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -166,6 +167,20 @@ impl eframe::App for ZipCatApp {
 
         let palette = self.prefs.theme.palette();
 
+        // Global Emergency Dismount All shortcut (`Ctrl+Shift+D`) works anytime
+        let mut emergency_dismount = false;
+        ctx.input_mut(|i| {
+            if i.consume_key(
+                egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
+                egui::Key::D,
+            ) {
+                emergency_dismount = true;
+            }
+        });
+        if emergency_dismount {
+            self.emergency_dismount_all_vc();
+        }
+
         // Keyboard shortcuts when no modal dialog is open
         let modal_open = self.compress_modal.open
             || self.extract_modal.open
@@ -175,7 +190,9 @@ impl eframe::App for ZipCatApp {
             || self.site_modal.open
             || self.host_key_modal.is_some()
             || self.vault_modal.open
-            || self.remote_mkdir_modal.is_some();
+            || self.remote_mkdir_modal.is_some()
+            || self.vc_modal.open
+            || self.vc_mkdir_modal.is_some();
 
         // Query `egui_wants_keyboard_input()` OUTSIDE `ctx.input_mut(...)`.
         let wants_kb = ctx.egui_wants_keyboard_input();
@@ -204,6 +221,7 @@ impl eframe::App for ZipCatApp {
             let mut close_tab = false;
             let mut new_arch = false;
             let mut open_remote = false;
+            let mut open_vc = false;
             let mut del_sel = false;
 
             ctx.input_mut(|i| {
@@ -227,6 +245,9 @@ impl eframe::App for ZipCatApp {
                 }
                 if i.consume_key(egui::Modifiers::COMMAND, egui::Key::K) {
                     open_remote = true;
+                }
+                if i.consume_key(egui::Modifiers::COMMAND, egui::Key::M) {
+                    open_vc = true;
                 }
                 if i.consume_key(egui::Modifiers::NONE, egui::Key::Delete) {
                     del_sel = true;
@@ -256,6 +277,9 @@ impl eframe::App for ZipCatApp {
             }
             if open_remote {
                 self.open_site_manager();
+            }
+            if open_vc {
+                self.open_vc_manager(vc_modals_ui::VcModalTab::Mount, None, is_sec);
             }
             if del_sel {
                 self.delete_selected_in_active_pane();
@@ -298,6 +322,22 @@ impl eframe::App for ZipCatApp {
                         conflict: self.prefs.transfer_conflict_policy,
                     });
                 }
+            } else if let PaneLocation::VeraCrypt {
+                mount_id, vc_dir, ..
+            } = &self.active_pane().location
+            {
+                let mid = *mount_id;
+                let dst = vc_dir.clone();
+                if dropped.len() == 1 && zipcat_vc::is_veracrypt_extension(&dropped[0]) {
+                    let is_sec = self.prefs.dual_pane && self.secondary_focused;
+                    self.open_vc_manager(
+                        vc_modals_ui::VcModalTab::Mount,
+                        Some(dropped[0].clone()),
+                        is_sec,
+                    );
+                } else {
+                    self.transfer_local_into_vc(dropped, mid, dst, false);
+                }
             } else if dropped.len() == 1 && dropped[0].is_dir() {
                 self.active_pane_mut()
                     .navigate_local(dropped[0].clone(), true);
@@ -305,6 +345,13 @@ impl eframe::App for ZipCatApp {
             } else if dropped.len() == 1 && ArchiveFormat::from_path(&dropped[0]).is_some() {
                 let is_sec = self.prefs.dual_pane && self.secondary_focused;
                 self.try_enter_archive(dropped[0].clone(), None, is_sec);
+            } else if dropped.len() == 1 && zipcat_vc::is_veracrypt_extension(&dropped[0]) {
+                let is_sec = self.prefs.dual_pane && self.secondary_focused;
+                self.open_vc_manager(
+                    vc_modals_ui::VcModalTab::Mount,
+                    Some(dropped[0].clone()),
+                    is_sec,
+                );
             } else if let PaneLocation::Archive {
                 archive_path,
                 subpath,
@@ -338,6 +385,7 @@ impl eframe::App for ZipCatApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.vc.dismount_all();
         zipcat_sys::cleanup_stale_drag_temp_dirs();
     }
 }

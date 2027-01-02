@@ -15,12 +15,17 @@ use zipcat_net::{
     AuthConfig, CredentialVault, DEFAULT_CONCURRENT_TRANSFERS, NetError, NetManager, SecretText,
     SiteProfile, TransferConflictPolicy, TransferRequest, parent_remote_path, parse_remote_uri,
 };
+use zipcat_vc::{
+    CreateContainerOptions, VcCipherSuite, VcCredentials, VcFilesystemKind, VcKdf, VcManager,
+    VcMountOptions, benchmark_all_cipher_suites, create_veracrypt_container,
+    generate_random_keyfile, rekey_volume_header,
+};
 
 #[derive(Parser)]
 #[command(
     name = "zc",
     version,
-    about = "ZipCat — Fast, multi-threaded Rust archive & SFTP/FTPS transfer manager"
+    about = "ZipCat — Fast, multi-threaded Rust archive, VeraCrypt container & SFTP/FTPS manager"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -77,6 +82,11 @@ enum Command {
     Net {
         #[command(subcommand)]
         action: NetCommand,
+    },
+    /// VeraCrypt 1.26+ encrypted file containers & drives (create, mount, browse, extract, rekey, benchmark)
+    Vc {
+        #[command(subcommand)]
+        action: VcCommand,
     },
     /// Check GitHub Releases for a newer version of ZipCat and install it
     Update {
@@ -151,6 +161,204 @@ enum NetCommand {
 enum ServerOpKind {
     Copy,
     Move,
+}
+
+#[derive(Subcommand)]
+enum VcCommand {
+    /// Create and format a new VeraCrypt (.hc) encrypted file container
+    Create {
+        container: PathBuf,
+        /// Container size in MiB (minimum 2 MiB)
+        #[arg(short, long)]
+        size_mib: u64,
+        #[arg(short, long)]
+        password: String,
+        #[arg(short = 'k', long = "keyfile")]
+        keyfiles: Vec<PathBuf>,
+        #[arg(short, long, value_enum, default_value_t = VcCipherArg::Aes)]
+        cipher: VcCipherArg,
+        #[arg(long, value_enum, default_value_t = VcKdfArg::Argon2id)]
+        kdf: VcKdfArg,
+        #[arg(long)]
+        pim: Option<u32>,
+        #[arg(long, value_enum, default_value_t = VcFsArg::Exfat)]
+        fs: VcFsArg,
+        #[arg(long, default_value = "ZCVAULT")]
+        label: String,
+        /// Skip full free-space XTS random wipe (faster, less plausible deniability)
+        #[arg(long)]
+        quick: bool,
+    },
+    /// Inspect an existing VeraCrypt container or drive header & capacity
+    Info {
+        volume: PathBuf,
+        #[arg(short, long, default_value = "")]
+        password: String,
+        #[arg(short = 'k', long = "keyfile")]
+        keyfiles: Vec<PathBuf>,
+        #[arg(long)]
+        pim: Option<u32>,
+        #[arg(long)]
+        truecrypt: bool,
+        #[arg(long)]
+        backup_header: bool,
+    },
+    /// List files and directories inside a VeraCrypt container without mounting a drive letter
+    Ls {
+        volume: PathBuf,
+        #[arg(default_value = "")]
+        vc_dir: String,
+        #[arg(short, long, default_value = "")]
+        password: String,
+        #[arg(short = 'k', long = "keyfile")]
+        keyfiles: Vec<PathBuf>,
+        #[arg(long)]
+        pim: Option<u32>,
+        #[arg(long)]
+        truecrypt: bool,
+    },
+    /// Extract a file or folder from inside a VeraCrypt container to local disk
+    Get {
+        volume: PathBuf,
+        vc_path: String,
+        #[arg(default_value = ".")]
+        local_dest: PathBuf,
+        #[arg(short, long, default_value = "")]
+        password: String,
+        #[arg(short = 'k', long = "keyfile")]
+        keyfiles: Vec<PathBuf>,
+        #[arg(long)]
+        pim: Option<u32>,
+        #[arg(long)]
+        truecrypt: bool,
+    },
+    /// Copy local file(s) or folder(s) directly into a VeraCrypt container
+    Put {
+        volume: PathBuf,
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        #[arg(short = 'd', long, default_value = "")]
+        dest_dir: String,
+        #[arg(short, long, default_value = "")]
+        password: String,
+        #[arg(short = 'k', long = "keyfile")]
+        keyfiles: Vec<PathBuf>,
+        #[arg(long)]
+        pim: Option<u32>,
+    },
+    /// Mount a VeraCrypt container onto a real Windows drive letter (requires WinFsp) until Enter is pressed
+    Mount {
+        volume: PathBuf,
+        #[arg(short, long)]
+        drive: char,
+        #[arg(short, long, default_value = "")]
+        password: String,
+        #[arg(short = 'k', long = "keyfile")]
+        keyfiles: Vec<PathBuf>,
+        #[arg(long)]
+        pim: Option<u32>,
+        #[arg(long)]
+        read_only: bool,
+        #[arg(long)]
+        truecrypt: bool,
+    },
+    /// Instantly re-key a VeraCrypt volume's password, KDF, or PIM without re-encrypting volume data
+    Rekey {
+        volume: PathBuf,
+        #[arg(short, long)]
+        password: String,
+        #[arg(long)]
+        new_password: String,
+        #[arg(long, value_enum)]
+        new_kdf: Option<VcKdfArg>,
+        #[arg(long)]
+        pim: Option<u32>,
+        #[arg(long)]
+        new_pim: Option<u32>,
+    },
+    /// Generate a 1,024-byte CSPRNG VeraCrypt keyfile
+    Keyfile { output: PathBuf },
+    /// Benchmark multi-core XTS encryption/decryption speed across all 15 VeraCrypt cipher suites
+    Bench,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum VcCipherArg {
+    Aes,
+    Serpent,
+    Twofish,
+    Camellia,
+    Kuznyechik,
+    AesTwofish,
+    SerpentAes,
+    TwofishSerpent,
+    CamelliaKuznyechik,
+    CamelliaSerpent,
+    AesTwofishSerpent,
+    SerpentTwofishAes,
+    KuznyechikTwofishCamellia,
+    KuznyechikSerpentCamellia,
+    TwofishCamelliaAes,
+}
+
+impl From<VcCipherArg> for VcCipherSuite {
+    fn from(v: VcCipherArg) -> Self {
+        match v {
+            VcCipherArg::Aes => Self::Aes,
+            VcCipherArg::Serpent => Self::Serpent,
+            VcCipherArg::Twofish => Self::Twofish,
+            VcCipherArg::Camellia => Self::Camellia,
+            VcCipherArg::Kuznyechik => Self::Kuznyechik,
+            VcCipherArg::AesTwofish => Self::AesTwofish,
+            VcCipherArg::SerpentAes => Self::SerpentAes,
+            VcCipherArg::TwofishSerpent => Self::TwofishSerpent,
+            VcCipherArg::CamelliaKuznyechik => Self::CamelliaKuznyechik,
+            VcCipherArg::CamelliaSerpent => Self::CamelliaSerpent,
+            VcCipherArg::AesTwofishSerpent => Self::AesTwofishSerpent,
+            VcCipherArg::SerpentTwofishAes => Self::SerpentTwofishAes,
+            VcCipherArg::KuznyechikTwofishCamellia => Self::KuznyechikTwofishCamellia,
+            VcCipherArg::KuznyechikSerpentCamellia => Self::KuznyechikSerpentCamellia,
+            VcCipherArg::TwofishCamelliaAes => Self::TwofishCamelliaAes,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum VcKdfArg {
+    Argon2id,
+    Sha512,
+    Sha256,
+    Blake2s,
+    Whirlpool,
+    Streebog,
+}
+
+impl From<VcKdfArg> for VcKdf {
+    fn from(v: VcKdfArg) -> Self {
+        match v {
+            VcKdfArg::Argon2id => Self::Argon2id,
+            VcKdfArg::Sha512 => Self::Sha512,
+            VcKdfArg::Sha256 => Self::Sha256,
+            VcKdfArg::Blake2s => Self::Blake2s,
+            VcKdfArg::Whirlpool => Self::Whirlpool,
+            VcKdfArg::Streebog => Self::Streebog,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum VcFsArg {
+    Fat32,
+    Exfat,
+}
+
+impl From<VcFsArg> for VcFilesystemKind {
+    fn from(v: VcFsArg) -> Self {
+        match v {
+            VcFsArg::Fat32 => Self::Fat32,
+            VcFsArg::Exfat => Self::ExFat,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -261,6 +469,7 @@ fn main() -> Result<()> {
             println!("BLAKE3: {}", h.blake3);
         }
         Command::Net { action } => run_net_command(action)?,
+        Command::Vc { action } => run_vc_command(action)?,
         Command::Update { check_only } => {
             let mode = detect_install_mode();
             match check_for_update(env!("CARGO_PKG_VERSION"), mode)? {
@@ -508,4 +717,251 @@ fn wait_for_cli_transfers(net: &NetManager) -> Result<()> {
         );
         std::thread::sleep(Duration::from_millis(150));
     }
+}
+
+fn run_vc_command(action: VcCommand) -> Result<()> {
+    match action {
+        VcCommand::Create {
+            container,
+            size_mib,
+            password,
+            keyfiles,
+            cipher,
+            kdf,
+            pim,
+            fs,
+            label,
+            quick,
+        } => {
+            let opts = CreateContainerOptions {
+                target_path: container.clone(),
+                total_size_bytes: size_mib.saturating_mul(1024 * 1024),
+                cipher: cipher.into(),
+                kdf: kdf.into(),
+                password,
+                keyfiles,
+                pim,
+                filesystem: fs.into(),
+                volume_label: label,
+                quick_format: quick,
+                hidden: None,
+            };
+            create_veracrypt_container(&opts, None)?;
+            println!(
+                "Created VeraCrypt container {} ({size_mib} MiB · {} · {} · {})",
+                container.display(),
+                VcCipherSuite::from(cipher).short_badge(),
+                VcKdf::from(kdf).short_badge(),
+                VcFilesystemKind::from(fs).short_badge(),
+            );
+        }
+        VcCommand::Info {
+            volume,
+            password,
+            keyfiles,
+            pim,
+            truecrypt,
+            backup_header,
+        } => {
+            let mgr = VcManager::new();
+            let mut creds = VcCredentials::with_password(password);
+            creds.keyfiles = keyfiles;
+            creds.pim = pim;
+            creds.truecrypt_legacy = truecrypt;
+            let s = mgr.mount(&VcMountOptions {
+                target_path: volume,
+                credentials: creds,
+                read_only: true,
+                use_backup_header: backup_header,
+                ..Default::default()
+            })?;
+            println!("Volume:      {}", s.source_path.display());
+            println!("Label:       {}", s.volume_label);
+            println!("Cipher:      {}", s.cipher.display_name());
+            println!("Header KDF:  {}", s.kdf.display_name());
+            println!("Filesystem:  {}", s.filesystem.short_badge());
+            println!("Capacity:    {} bytes ({} free)", s.total_bytes, s.free_bytes);
+            println!(
+                "Volume Type: {}{}",
+                if s.is_hidden_volume {
+                    "Hidden Volume"
+                } else {
+                    "Standard Volume"
+                },
+                if s.is_legacy_truecrypt {
+                    " (Legacy TrueCrypt)"
+                } else {
+                    ""
+                }
+            );
+            mgr.dismount_all();
+        }
+        VcCommand::Ls {
+            volume,
+            vc_dir,
+            password,
+            keyfiles,
+            pim,
+            truecrypt,
+        } => {
+            let mgr = VcManager::new();
+            let mut creds = VcCredentials::with_password(password);
+            creds.keyfiles = keyfiles;
+            creds.pim = pim;
+            creds.truecrypt_legacy = truecrypt;
+            let s = mgr.mount(&VcMountOptions {
+                target_path: volume,
+                credentials: creds,
+                read_only: true,
+                ..Default::default()
+            })?;
+            let vol = mgr
+                .get_volume(s.id)
+                .ok_or_else(|| anyhow!("Volume unavailable"))?;
+            println!(
+                "[{} · {} · {}]",
+                s.cipher.short_badge(),
+                s.kdf.short_badge(),
+                s.filesystem.short_badge()
+            );
+            for e in vol.list_entries(&vc_dir)? {
+                let kind = if e.is_dir { "DIR " } else { "FILE" };
+                println!("{kind} {:>12}  {}  {}", e.size, e.modified, e.name);
+            }
+            mgr.dismount_all();
+        }
+        VcCommand::Get {
+            volume,
+            vc_path,
+            local_dest,
+            password,
+            keyfiles,
+            pim,
+            truecrypt,
+        } => {
+            let mgr = VcManager::new();
+            let mut creds = VcCredentials::with_password(password);
+            creds.keyfiles = keyfiles;
+            creds.pim = pim;
+            creds.truecrypt_legacy = truecrypt;
+            let s = mgr.mount(&VcMountOptions {
+                target_path: volume,
+                credentials: creds,
+                read_only: true,
+                ..Default::default()
+            })?;
+            let vol = mgr
+                .get_volume(s.id)
+                .ok_or_else(|| anyhow!("Volume unavailable"))?;
+            let out = vol.extract_to_local_dir(&vc_path, &local_dest, None)?;
+            println!("Extracted to {}", out.display());
+            mgr.dismount_all();
+        }
+        VcCommand::Put {
+            volume,
+            inputs,
+            dest_dir,
+            password,
+            keyfiles,
+            pim,
+        } => {
+            let mgr = VcManager::new();
+            let mut creds = VcCredentials::with_password(password);
+            creds.keyfiles = keyfiles;
+            creds.pim = pim;
+            let s = mgr.mount(&VcMountOptions {
+                target_path: volume,
+                credentials: creds,
+                read_only: false,
+                ..Default::default()
+            })?;
+            let vol = mgr
+                .get_volume(s.id)
+                .ok_or_else(|| anyhow!("Volume unavailable"))?;
+            let mut bytes = 0u64;
+            for src in &inputs {
+                bytes += vol.import_local_path(src, &dest_dir, None)?;
+            }
+            println!("Imported {} item(s) ({bytes} bytes)", inputs.len());
+            mgr.dismount_all();
+        }
+        VcCommand::Mount {
+            volume,
+            drive,
+            password,
+            keyfiles,
+            pim,
+            read_only,
+            truecrypt,
+        } => {
+            if !zipcat_sys::is_winfsp_available() {
+                return Err(anyhow!(
+                    "WinFsp (winfsp-x64.dll) is not installed on this machine. Use `zc vc ls/get/put` or ZipCat's Zero-Driver In-App Vault Mode, or install WinFsp for Windows drive letters."
+                ));
+            }
+            let mgr = VcManager::new();
+            let mut creds = VcCredentials::with_password(password);
+            creds.keyfiles = keyfiles;
+            creds.pim = pim;
+            creds.truecrypt_legacy = truecrypt;
+            let s = mgr.mount(&VcMountOptions {
+                target_path: volume,
+                credentials: creds,
+                read_only,
+                drive_letter: Some(drive),
+                ..Default::default()
+            })?;
+            let d = s.drive_letter.unwrap_or(drive);
+            println!(
+                "Mounted {} on {d}:\\ ({} · {} · {}). Press Enter to dismount…",
+                s.container_name,
+                s.cipher.short_badge(),
+                s.kdf.short_badge(),
+                s.filesystem.short_badge()
+            );
+            let mut line = String::new();
+            let _ = std::io::stdin().read_line(&mut line);
+            mgr.dismount_all();
+            println!("Dismounted {d}:\\ and zeroized volume master keys.");
+        }
+        VcCommand::Rekey {
+            volume,
+            password,
+            new_password,
+            new_kdf,
+            pim,
+            new_pim,
+        } => {
+            let mut cur = VcCredentials::with_password(password);
+            cur.pim = pim;
+            let mut next = VcCredentials::with_password(new_password);
+            next.kdf = new_kdf.map(Into::into);
+            next.pim = new_pim;
+            rekey_volume_header(&volume, &cur, &next)?;
+            println!(
+                "Re-keyed Primary and Backup VeraCrypt headers on {}.",
+                volume.display()
+            );
+        }
+        VcCommand::Keyfile { output } => {
+            generate_random_keyfile(&output, &[])?;
+            println!("Generated 1,024-byte CSPRNG VeraCrypt keyfile at {}", output.display());
+        }
+        VcCommand::Bench => {
+            println!(
+                "{:<44} {:>14} {:>14}",
+                "VERACRYPT XTS CIPHER SUITE", "ENCRYPT", "DECRYPT"
+            );
+            println!("{}", "-".repeat(74));
+            for row in benchmark_all_cipher_suites(8 * 1024 * 1024) {
+                println!(
+                    "{:<44} {:>9.1} MiB/s {:>9.1} MiB/s",
+                    row.suite.display_name(),
+                    row.encrypt_mib_s,
+                    row.decrypt_mib_s
+                );
+            }
+        }
+    }
+    Ok(())
 }
