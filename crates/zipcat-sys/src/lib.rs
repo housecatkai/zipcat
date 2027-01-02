@@ -356,6 +356,58 @@ pub fn dpapi_unseal(
     ))
 }
 
+/// Load all DER-encoded X.509 Root CA certificates from the Windows System `"ROOT"` Trust Store
+/// so HTTPS connections trust enterprise, local-CA, and OS-installed root certificates in addition
+/// to bundled Mozilla `webpki-roots`.
+#[cfg(windows)]
+pub fn load_windows_root_ca_ders() -> Vec<Vec<u8>> {
+    use windows_sys::Win32::Security::Cryptography::{
+        CERT_CONTEXT, CertCloseStore, CertEnumCertificatesInStore, CertOpenSystemStoreW,
+        X509_ASN_ENCODING,
+    };
+
+    let store_name = wide_null("ROOT");
+    // SAFETY: `store_name` is a NUL-terminated UTF-16 string (`"ROOT\0"`), and `0` selects the default provider.
+    let store = unsafe { CertOpenSystemStoreW(0, store_name.as_ptr()) };
+    if store.is_null() {
+        return Vec::new();
+    }
+
+    let mut certs = Vec::new();
+    let mut ctx: *const CERT_CONTEXT = std::ptr::null();
+    loop {
+        // SAFETY: `store` is a valid `HCERTSTORE`; `CertEnumCertificatesInStore` frees the previous `ctx`
+        // and returns either a valid `CERT_CONTEXT` pointer or null when enumeration completes.
+        ctx = unsafe { CertEnumCertificatesInStore(store, ctx) };
+        if ctx.is_null() {
+            break;
+        }
+        // SAFETY: `ctx` was just returned non-null by `CertEnumCertificatesInStore`.
+        let cert_ref = unsafe { &*ctx };
+        if (cert_ref.dwCertEncodingType & X509_ASN_ENCODING) != 0
+            && !cert_ref.pbCertEncoded.is_null()
+            && cert_ref.cbCertEncoded > 0
+        {
+            // SAFETY: `pbCertEncoded` points to `cbCertEncoded` valid DER-encoded bytes for the lifetime of `ctx`.
+            let der = unsafe {
+                std::slice::from_raw_parts(cert_ref.pbCertEncoded, cert_ref.cbCertEncoded as usize)
+            };
+            certs.push(der.to_vec());
+        }
+    }
+
+    // SAFETY: `store` was opened by `CertOpenSystemStoreW` and all enumerated contexts were released by the final loop iteration.
+    unsafe {
+        CertCloseStore(store, 0);
+    }
+    certs
+}
+
+#[cfg(not(windows))]
+pub fn load_windows_root_ca_ders() -> Vec<Vec<u8>> {
+    Vec::new()
+}
+
 /// Check whether the ZipCat Explorer context-menu handler is registered (in HKCU or HKLM).
 #[cfg(windows)]
 pub fn is_shell_extension_registered() -> bool {
@@ -833,5 +885,14 @@ mod tests {
 
         // Wrong entropy must fail decryption
         assert!(dpapi_unseal(&sealed, b"wrong-entropy").is_err());
+    }
+
+    #[test]
+    fn windows_root_ca_store_loads_certificates() {
+        let certs = load_windows_root_ca_ders();
+        assert!(
+            !certs.is_empty(),
+            "Windows ROOT store should contain trusted CAs"
+        );
     }
 }

@@ -157,6 +157,7 @@ pub struct QbtServerModalState {
     pub show_password: bool,
     pub accept_invalid_certs: bool,
     pub remember_credentials: bool,
+    pub awaiting_connect: bool,
     pub error: Option<String>,
 }
 
@@ -171,6 +172,7 @@ impl Default for QbtServerModalState {
             show_password: false,
             accept_invalid_certs: cfg.accept_invalid_certs,
             remember_credentials: cfg.remember_credentials,
+            awaiting_connect: false,
             error: None,
         }
     }
@@ -183,6 +185,7 @@ impl QbtServerModalState {
         self.password = cfg.password.clone();
         self.accept_invalid_certs = cfg.accept_invalid_certs;
         self.remember_credentials = cfg.remember_credentials;
+        self.awaiting_connect = false;
         self.error = None;
     }
 
@@ -2353,8 +2356,33 @@ pub fn render_top_priority_downloads_modal(
 
 // 0. Remote qBittorrent WebUI Server Connection Modal
 fn render_qbt_server_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
-    let modal_w = theme::modal_width(ctx, 500.0);
     let conn_state = app.dl.qbt.connection_state();
+
+    if app.dl_ui.qbt_modal.awaiting_connect {
+        match &conn_state {
+            QbtConnectionState::Connected {
+                endpoint,
+                app_version,
+                ..
+            } => {
+                app.dl_ui.qbt_modal.awaiting_connect = false;
+                app.dl_ui.qbt_modal.open = false;
+                app.show_toast(format!(
+                    "Connected to qBittorrent {app_version} @ {endpoint}"
+                ));
+                return;
+            }
+            QbtConnectionState::Error { .. } | QbtConnectionState::Disconnected => {
+                app.dl_ui.qbt_modal.awaiting_connect = false;
+            }
+            QbtConnectionState::Connecting { .. } => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(80));
+            }
+        }
+    }
+
+    let is_connecting = matches!(conn_state, QbtConnectionState::Connecting { .. });
+    let modal_w = theme::modal_width(ctx, 500.0);
     let label_w = (modal_w * 0.28).clamp(110.0, 145.0);
     let field_w = (modal_w - label_w - 14.0).max(170.0);
 
@@ -2374,6 +2402,7 @@ fn render_qbt_server_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette
                 "Remote qBittorrent Server Control",
                 p,
             ) {
+                app.dl_ui.qbt_modal.awaiting_connect = false;
                 app.dl_ui.qbt_modal.open = false;
             }
 
@@ -2387,14 +2416,15 @@ fn render_qbt_server_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette
                     format!("Connected: qBittorrent {app_version} (API {api_version}) @ {endpoint}"),
                 ),
                 QbtConnectionState::Connecting { endpoint } => {
-                    (WARN, format!("Connecting to {endpoint}…"))
+                    (WARN, format!("Connecting over HTTP/HTTPS to {endpoint}…"))
                 }
                 QbtConnectionState::Error { endpoint, message } => {
                     (BAD, format!("{endpoint}: {message}"))
                 }
                 QbtConnectionState::Disconnected => (
                     p.text_weak,
-                    "Enter your qBittorrent WebUI address and credentials below.".to_owned(),
+                    "Enter your qBittorrent WebUI address (HTTP or HTTPS) and credentials below."
+                        .to_owned(),
                 ),
             };
 
@@ -2405,7 +2435,27 @@ fn render_qbt_server_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette
                 .inner_margin(Margin::symmetric(10, 7))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(RichText::new(st_txt).size(11.8).color(st_col));
+                    ui.horizontal_wrapped(|ui| {
+                        if is_connecting {
+                            ui.spinner();
+                        }
+                        ui.label(RichText::new(st_txt).size(11.8).color(st_col));
+                    });
+                    if let QbtConnectionState::Error { message, .. } = &conn_state {
+                        let m_low = message.to_ascii_lowercase();
+                        if !app.dl_ui.qbt_modal.accept_invalid_certs
+                            && (m_low.contains("tls") || m_low.contains("certificate"))
+                        {
+                            ui.add_space(3.0);
+                            ui.label(
+                                RichText::new(
+                                    "Tip: If your server uses a self-signed certificate, enable 'Allow self-signed HTTPS certificates' below.",
+                                )
+                                .size(11.2)
+                                .color(WARN),
+                            );
+                        }
+                    }
                 });
 
             egui::Grid::new("qbt_server_form_grid")
@@ -2414,30 +2464,48 @@ fn render_qbt_server_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette
                 .min_col_width(label_w)
                 .show(ui, |ui| {
                     ui.label(RichText::new("WebUI URL").size(12.2).color(p.text_secondary));
-                    ui.add_sized(
+                    let url_resp = ui.add_sized(
                         [field_w, 28.0],
                         egui::TextEdit::singleline(&mut app.dl_ui.qbt_modal.base_url)
-                            .hint_text("http://192.168.1.50:8080 or https://seedbox.example.com"),
+                            .hint_text("https://qbittorrent.example.com or http://192.168.1.50:8080"),
                     );
+                    if url_resp.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        && !is_connecting
+                    {
+                        do_connect = true;
+                    }
                     ui.end_row();
 
                     ui.label(RichText::new("Username").size(12.2).color(p.text_secondary));
-                    ui.add_sized(
+                    let user_resp = ui.add_sized(
                         [field_w, 28.0],
                         egui::TextEdit::singleline(&mut app.dl_ui.qbt_modal.username)
                             .hint_text("admin"),
                     );
+                    if user_resp.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        && !is_connecting
+                    {
+                        do_connect = true;
+                    }
                     ui.end_row();
 
                     ui.label(RichText::new("Password").size(12.2).color(p.text_secondary));
                     ui.horizontal(|ui| {
                         let show_w = 56.0;
-                        ui.add_sized(
+                        let pw_resp = ui.add_sized(
                             [(field_w - show_w - 6.0).max(100.0), 28.0],
                             egui::TextEdit::singleline(&mut app.dl_ui.qbt_modal.password)
                                 .password(!app.dl_ui.qbt_modal.show_password)
                                 .hint_text("WebUI password"),
                         );
+                        if pw_resp.lost_focus()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            && !is_connecting
+                        {
+                            do_connect = true;
+                        }
                         let toggle_lbl = if app.dl_ui.qbt_modal.show_password {
                             "Hide"
                         } else {
@@ -2476,37 +2544,49 @@ fn render_qbt_server_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette
                     do_forget = true;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::primary_button(ui, true, Some(icon::GLOBE), "Connect & Switch to Remote")
+                    let btn_lbl = if is_connecting {
+                        "Connecting…"
+                    } else {
+                        "Connect & Switch to Remote"
+                    };
+                    if theme::primary_button(ui, !is_connecting, Some(icon::GLOBE), btn_lbl)
                         .clicked()
                     {
                         do_connect = true;
                     }
                     if ui.button("Cancel").clicked() {
+                        app.dl_ui.qbt_modal.awaiting_connect = false;
                         app.dl_ui.qbt_modal.open = false;
                     }
                 });
             });
         });
 
-    if modal.should_close() {
+    if modal.should_close() && !is_connecting {
+        app.dl_ui.qbt_modal.awaiting_connect = false;
         app.dl_ui.qbt_modal.open = false;
     }
 
     if do_connect {
         match app.dl_ui.qbt_modal.to_config() {
             Ok(cfg) => {
+                app.dl_ui.qbt_modal.error = None;
+                app.dl_ui.qbt_modal.base_url = cfg.base_url.clone();
+                app.dl_ui.qbt_modal.awaiting_connect = true;
                 app.prefs.dl_mode = DownloaderMode::RemoteQbittorrent;
                 app.prefs.save();
                 app.dl.connect_remote_qbittorrent(cfg);
-                app.dl_ui.qbt_modal.open = false;
+                ctx.request_repaint_after(std::time::Duration::from_millis(60));
             }
             Err(e) => {
                 app.dl_ui.qbt_modal.error = Some(e);
             }
         }
     } else if do_disconnect {
+        app.dl_ui.qbt_modal.awaiting_connect = false;
         app.dl.disconnect_remote_qbittorrent(false);
     } else if do_forget {
+        app.dl_ui.qbt_modal.awaiting_connect = false;
         app.dl.disconnect_remote_qbittorrent(true);
         app.dl_ui.qbt_modal.password.clear();
         app.dl_ui.qbt_modal.remember_credentials = false;

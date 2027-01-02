@@ -2,6 +2,20 @@
 
 All notable changes to **ZipCat** will be documented in this file.
 
+## [2.0.1]
+
+### Fixed
+- **qBittorrent 5.x+ HTTPS `__Host-SID` & Reverse-Proxy Cookie Jar (`crates/zipcat-dl/src/qbittorrent.rs`)**:
+  - Fixed `HTTP 403: GET /api/v2/transfer/info failed` when connecting over HTTPS (or behind `nginx` / `Traefik` / `Caddy` / `Cloudflare` with `X-Forwarded-Proto: https`), where qBittorrent 5.x+ issues `Set-Cookie: __Host-SID=...` instead of `SID=...`.
+  - Replaced the single `SID=` prefix filter with a full session cookie jar (`BTreeMap<String, String>`) that preserves `__Host-SID`, `__Secure-SID`, `SID`, and reverse-proxy session/routing cookies across login, redirects, and API calls.
+  - Added strict session verification against `/api/v2/app/version` and `/api/v2/transfer/info` during initial connect (plus HTML/SSO page detection) so authentication or proxy errors are reported immediately rather than surfacing on a background poll tick.
+- **End-to-End HTTPS Hardening & Windows Root CA Trust Store (`crates/zipcat-dl/src/http_client.rs`, `crates/zipcat-sys/src/lib.rs`)**:
+  - Loaded certificates from the Windows System `"ROOT"` Trust Store (`CertOpenSystemStoreW`) alongside bundled Mozilla `webpki-roots` so enterprise, local-CA, and custom OS-trusted HTTPS certificates verify seamlessly.
+  - Handled `HTTP → HTTPS` redirect upgrades on `/api/v2/auth/login` by automatically upgrading `Origin` and `Referer` headers to the canonical `https://` authority and re-authenticating so qBittorrent CSRF checks succeed, while defaulting bare domain names without an explicit scheme (e.g. `qbittorrent.example.com`) to `https://`.
+  - Handled TLS `UnexpectedEof` cleanly on `Connection: close` responses from `nginx` and reverse proxies that close TCP without sending a TLS `close_notify` alert.
+- **Remote qBittorrent Connection Modal UX (`crates/zipcat-gui/src/downloads_ui.rs`)**:
+  - Kept the Remote Server modal open with a live connecting spinner (`Enter`-to-submit enabled) until authentication succeeds—auto-closing with a toast on connect or staying open with inline error details and self-signed TLS guidance on failure.
+
 ## [2.0.0]
 
 ### Added

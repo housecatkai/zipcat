@@ -8,7 +8,7 @@
 //! Saved server credentials are encrypted exclusively with Windows DPAPI (`qbt_remote.zc`) when
 //! the user opts into "Remember Server", and zeroized in RAM on disconnect.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -96,16 +96,72 @@ impl QbtServerConfig {
 }
 
 pub fn normalize_qbt_base_url(raw: &str) -> String {
-    let trimmed = raw.trim().trim_end_matches('/');
+    let mut trimmed = raw.trim();
+    if let Some((before_frag, _)) = trimmed.split_once('#') {
+        trimmed = before_frag.trim();
+    }
+    if let Some((before_query, _)) = trimmed.split_once('?') {
+        trimmed = before_query.trim();
+    }
+    trimmed = trimmed.trim_end_matches('/');
+    if trimmed.len() >= 11 && trimmed[trimmed.len() - 11..].eq_ignore_ascii_case("/index.html") {
+        trimmed = trimmed[..trimmed.len() - 11].trim_end_matches('/');
+    }
     if trimmed.is_empty() {
         return "http://127.0.0.1:8080".to_owned();
     }
-    let low = trimmed.to_ascii_lowercase();
-    if low.starts_with("http://") || low.starts_with("https://") {
-        trimmed.to_owned()
+    if trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case("https://") {
+        return format!("https://{}", &trimmed[8..]);
+    }
+    if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("http://") {
+        return format!("http://{}", &trimmed[7..]);
+    }
+
+    // Scheme was omitted: inspect host & optional port to choose `https://` for public/domain
+    // hosts (e.g. `qbittorrent.hckcloud.com`) and `http://` for localhost, LAN IPs, `.local`,
+    // or explicit non-443 ports (e.g. `192.168.1.50:8080`).
+    let authority = trimmed.split('/').next().unwrap_or(trimmed);
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, hp)| hp);
+    let (host, explicit_port) = if let Some(bracketed) = host_port.strip_prefix('[') {
+        if let Some((v6, rest)) = bracketed.split_once(']') {
+            let p = rest.strip_prefix(':').and_then(|s| s.parse::<u16>().ok());
+            (v6, p)
+        } else {
+            (host_port, None)
+        }
+    } else if let Some((h, p_str)) = host_port.rsplit_once(':') {
+        (h, p_str.parse::<u16>().ok())
+    } else {
+        (host_port, None)
+    };
+
+    let use_https = match explicit_port {
+        Some(443) => true,
+        Some(_) => false,
+        None => !is_local_or_lan_host(host),
+    };
+
+    if use_https {
+        format!("https://{trimmed}")
     } else {
         format!("http://{trimmed}")
     }
+}
+
+fn is_local_or_lan_host(host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    if h.is_empty()
+        || h == "localhost"
+        || h.ends_with(".local")
+        || h.ends_with(".lan")
+        || h.ends_with(".home")
+        || h.ends_with(".internal")
+    {
+        return true;
+    }
+    h.parse::<std::net::IpAddr>().is_ok()
 }
 
 fn qbt_profile_path() -> Option<PathBuf> {
@@ -628,26 +684,34 @@ impl QbtRemoteController {
                     match cmd {
                         None | Some(QbtCmd::Shutdown) => break,
                         Some(QbtCmd::Connect(cfg)) => {
-                            let endpoint = cfg.display_endpoint();
+                            let fallback_endpoint = cfg.display_endpoint();
                             match QbtHttpSession::connect(cfg).await {
                                 Ok(mut sess) => {
+                                    let endpoint = sess.display_endpoint();
                                     let _ = sess.fetch_initial_prefs(&self).await;
-                                    self.set_conn_state(QbtConnectionState::Connected {
-                                        endpoint: endpoint.clone(),
-                                        app_version: sess.app_version.clone(),
-                                        api_version: sess.api_version.clone(),
-                                    });
-                                    self.set_notice(format!(
-                                        "Connected to qBittorrent {} at {endpoint}",
-                                        sess.app_version
-                                    ));
-                                    let _ = self.poll_once(&mut sess).await;
-                                    session = Some(sess);
+                                    if let Err(e) = self.poll_once(&mut sess).await {
+                                        session = None;
+                                        self.set_conn_state(QbtConnectionState::Error {
+                                            endpoint,
+                                            message: e.to_string(),
+                                        });
+                                    } else {
+                                        self.set_conn_state(QbtConnectionState::Connected {
+                                            endpoint: endpoint.clone(),
+                                            app_version: sess.app_version.clone(),
+                                            api_version: sess.api_version.clone(),
+                                        });
+                                        self.set_notice(format!(
+                                            "Connected to qBittorrent {} at {endpoint}",
+                                            sess.app_version
+                                        ));
+                                        session = Some(sess);
+                                    }
                                 }
                                 Err(e) => {
                                     session = None;
                                     self.set_conn_state(QbtConnectionState::Error {
-                                        endpoint,
+                                        endpoint: fallback_endpoint,
                                         message: e.to_string(),
                                     });
                                 }
@@ -1417,7 +1481,9 @@ struct QbtHttpSession {
     cfg: QbtServerConfig,
     base_url: String,
     origin: String,
-    sid_cookie: Option<String>,
+    /// Full session cookie jar (`SID`, qBittorrent 5.x HTTPS `__Host-SID`, `__Secure-SID`,
+    /// and any reverse-proxy / load-balancer sticky or clearance cookies).
+    cookies: BTreeMap<String, String>,
     app_version: String,
     api_version: String,
 }
@@ -1433,17 +1499,20 @@ impl QbtHttpSession {
             cfg,
             base_url,
             origin,
-            sid_cookie: None,
+            cookies: BTreeMap::new(),
             app_version: String::new(),
             api_version: String::new(),
         };
         sess.login().await?;
-        sess.app_version = sess
-            .get_text("/api/v2/app/version")
-            .await
-            .unwrap_or_else(|_| "WebUI".into())
-            .trim()
-            .to_owned();
+        // Strictly verify the authenticated session works against `/api/v2/app/version`
+        // rather than swallowing HTTP 403/401 errors at connect time.
+        let ver = sess.get_text("/api/v2/app/version").await?;
+        let trimmed_ver = ver.trim();
+        sess.app_version = if trimmed_ver.is_empty() {
+            "WebUI".to_owned()
+        } else {
+            trimmed_ver.to_owned()
+        };
         sess.api_version = sess
             .get_text("/api/v2/app/webapiVersion")
             .await
@@ -1453,66 +1522,170 @@ impl QbtHttpSession {
         Ok(sess)
     }
 
+    fn display_endpoint(&self) -> String {
+        ParsedHttpUrl::parse(&self.base_url)
+            .map(|u| u.host_header())
+            .unwrap_or_else(|_| self.cfg.display_endpoint())
+    }
+
+    fn ingest_set_cookies(&mut self, set_cookies: &[String]) {
+        for raw in set_cookies {
+            let mut segments = raw.split(';');
+            let Some(first) = segments.next() else {
+                continue;
+            };
+            let Some((raw_name, raw_val)) = first.split_once('=') else {
+                continue;
+            };
+            let name = raw_name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let val = raw_val.trim();
+            let expired = segments.any(|attr| {
+                if let Some((ak, av)) = attr.split_once('=') {
+                    ak.trim().eq_ignore_ascii_case("max-age")
+                        && av.trim().parse::<i64>().is_ok_and(|age| age <= 0)
+                } else {
+                    false
+                }
+            });
+            if val.is_empty() || expired {
+                self.cookies.remove(name);
+            } else {
+                self.cookies.insert(name.to_owned(), val.to_owned());
+            }
+        }
+    }
+
     async fn login(&mut self) -> DlResult<()> {
-        let url = format!("{}/api/v2/auth/login", self.base_url);
         let form = format!(
             "username={}&password={}",
             form_urlencode(&self.cfg.username),
             form_urlencode(&self.cfg.password)
         );
-        let opts = HttpRequestOptions {
-            method: "POST",
-            extra_headers: vec![
+
+        for redirect_upgrade in 0..2 {
+            let url = format!("{}/api/v2/auth/login", self.base_url);
+            let mut headers = vec![
                 (
                     "Content-Type".into(),
                     "application/x-www-form-urlencoded".into(),
                 ),
                 ("Referer".into(), format!("{}/", self.base_url)),
                 ("Origin".into(), self.origin.clone()),
-            ],
-            body: Some(form.into_bytes()),
-            accept_invalid_certs: self.cfg.accept_invalid_certs,
-            allow_error_status: true,
-            connect_timeout: Duration::from_secs(10),
-            ..Default::default()
-        };
+            ];
+            if let Some(cookie_val) = self.cookie_header_value() {
+                headers.push(("Cookie".into(), cookie_val));
+            }
+            let opts = HttpRequestOptions {
+                method: "POST",
+                extra_headers: headers,
+                body: Some(form.as_bytes().to_vec()),
+                accept_invalid_certs: self.cfg.accept_invalid_certs,
+                allow_error_status: true,
+                connect_timeout: Duration::from_secs(10),
+                ..Default::default()
+            };
 
-        let mut resp = send_http_request(&url, &opts).await?;
-        let body_bytes = resp.read_all_bounded(64 * 1024).await?;
-        let body_txt = String::from_utf8_lossy(&body_bytes).trim().to_owned();
+            let mut resp = send_http_request(&url, &opts).await?;
+            self.ingest_set_cookies(&resp.set_cookies);
 
-        if resp.status == 403 {
-            return Err(DlError::Protocol(format!(
-                "qBittorrent rejected login (403 Forbidden: {})",
-                if body_txt.is_empty() {
-                    "IP banned or CSRF check failed"
+            // If an `http://` WebUI URL redirected to `https://` (or another canonical host/port),
+            // upgrade `self.base_url` and `self.origin` and re-issue the POST with matching
+            // HTTPS `Origin` & `Referer` headers so qBittorrent CSRF validation and `__Host-SID` succeed.
+            if redirect_upgrade == 0
+                && let Ok(final_parsed) = ParsedHttpUrl::parse(&resp.final_url)
+            {
+                let final_scheme = if final_parsed.is_https {
+                    "https"
                 } else {
-                    &body_txt
-                }
-            )));
-        }
-        if resp.status >= 400 {
-            return Err(DlError::HttpStatus {
-                status: resp.status,
-                message: body_txt,
-            });
-        }
-        if body_txt.eq_ignore_ascii_case("Fails.") {
-            return Err(DlError::Protocol(
-                "Invalid qBittorrent WebUI username or password.".into(),
-            ));
-        }
+                    "http"
+                };
+                let final_origin = format!("{final_scheme}://{}", final_parsed.host_header());
+                if !final_origin.eq_ignore_ascii_case(&self.origin) {
+                    let path_only = final_parsed
+                        .path_and_query
+                        .split('?')
+                        .next()
+                        .unwrap_or("");
+                    let sub_prefix = path_only
+                        .strip_suffix("/api/v2/auth/login")
+                        .unwrap_or("")
+                        .trim_end_matches('/');
+                    self.origin = final_origin.clone();
+                    self.base_url = format!("{final_origin}{sub_prefix}");
 
-        // Extract `SID=...` from any `Set-Cookie` header (note: subnet-whitelisted servers may return `Ok.` without SID)
-        self.sid_cookie = resp.set_cookies.iter().find_map(|sc| {
-            sc.split(';')
-                .next()
-                .map(str::trim)
-                .filter(|kv| kv.starts_with("SID="))
-                .map(str::to_owned)
-        });
+                    let body_bytes = resp.read_all_bounded(64 * 1024).await?;
+                    let body_txt = String::from_utf8_lossy(&body_bytes).trim().to_owned();
+                    if resp.status == 200
+                        && body_txt.eq_ignore_ascii_case("Ok.")
+                        && !self.cookies.is_empty()
+                    {
+                        return Ok(());
+                    }
+                    continue;
+                }
+            }
+
+            let body_bytes = resp.read_all_bounded(64 * 1024).await?;
+            let body_txt = String::from_utf8_lossy(&body_bytes).trim().to_owned();
+
+            if resp.status == 401 {
+                return Err(DlError::Protocol(
+                    "Invalid qBittorrent WebUI username or password (HTTP 401).".into(),
+                ));
+            }
+            if resp.status == 403 {
+                return Err(DlError::Protocol(format!(
+                    "qBittorrent rejected login (403 Forbidden: {})",
+                    if body_txt.is_empty() {
+                        "IP banned or CSRF check failed"
+                    } else {
+                        &body_txt
+                    }
+                )));
+            }
+            if resp.status >= 400 {
+                return Err(DlError::HttpStatus {
+                    status: resp.status,
+                    message: if body_txt.is_empty() {
+                        "POST /api/v2/auth/login failed".into()
+                    } else {
+                        body_txt
+                    },
+                });
+            }
+            if body_txt.eq_ignore_ascii_case("Fails.") {
+                return Err(DlError::Protocol(
+                    "Invalid qBittorrent WebUI username or password.".into(),
+                ));
+            }
+            let body_low = body_txt.to_ascii_lowercase();
+            if body_low.starts_with("<!doctype") || body_low.contains("<html") {
+                return Err(DlError::Protocol(
+                    "Received an HTML webpage instead of qBittorrent WebUI API — check the WebUI URL or reverse-proxy SSO.".into(),
+                ));
+            }
+
+            return Ok(());
+        }
 
         Ok(())
+    }
+
+    fn cookie_header_value(&self) -> Option<String> {
+        if self.cookies.is_empty() {
+            None
+        } else {
+            Some(
+                self.cookies
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            )
+        }
     }
 
     fn auth_headers(&self, content_type: Option<&str>) -> Vec<(String, String)> {
@@ -1520,8 +1693,8 @@ impl QbtHttpSession {
             ("Referer".into(), format!("{}/", self.base_url)),
             ("Origin".into(), self.origin.clone()),
         ];
-        if let Some(ref sid) = self.sid_cookie {
-            h.push(("Cookie".into(), sid.clone()));
+        if let Some(cookie_hdr) = self.cookie_header_value() {
+            h.push(("Cookie".into(), cookie_hdr));
         }
         if let Some(ct) = content_type {
             h.push(("Content-Type".into(), ct.to_owned()));
@@ -1530,20 +1703,27 @@ impl QbtHttpSession {
     }
 
     async fn get_text(&mut self, api_path: &str) -> DlResult<String> {
-        let url = format!("{}{api_path}", self.base_url);
         for attempt in 0..2 {
+            let url = format!("{}{api_path}", self.base_url);
             let opts = HttpRequestOptions {
                 method: "GET",
                 extra_headers: self.auth_headers(None),
                 accept_invalid_certs: self.cfg.accept_invalid_certs,
                 allow_error_status: true,
-                connect_timeout: Duration::from_secs(8),
+                connect_timeout: Duration::from_secs(10),
                 ..Default::default()
             };
             let mut resp = send_http_request(&url, &opts).await?;
-            if resp.status == 403 && attempt == 0 {
+            self.ingest_set_cookies(&resp.set_cookies);
+            if (resp.status == 401 || resp.status == 403) && attempt == 0 {
                 self.login().await?;
                 continue;
+            }
+            if resp.status == 401 || resp.status == 403 {
+                return Err(DlError::Protocol(format!(
+                    "qBittorrent denied access to {api_path} (HTTP {}) — verify username/password",
+                    resp.status
+                )));
             }
             if resp.status >= 400 {
                 return Err(DlError::HttpStatus {
@@ -1564,7 +1744,6 @@ impl QbtHttpSession {
     }
 
     async fn post_form_status(&mut self, api_path: &str, fields: &[(&str, &str)]) -> DlResult<u16> {
-        let url = format!("{}{api_path}", self.base_url);
         let encoded: String = fields
             .iter()
             .enumerate()
@@ -1578,6 +1757,7 @@ impl QbtHttpSession {
             .collect();
 
         for attempt in 0..2 {
+            let url = format!("{}{api_path}", self.base_url);
             let opts = HttpRequestOptions {
                 method: "POST",
                 extra_headers: self.auth_headers(Some("application/x-www-form-urlencoded")),
@@ -1588,8 +1768,9 @@ impl QbtHttpSession {
                 ..Default::default()
             };
             let mut resp = send_http_request(&url, &opts).await?;
+            self.ingest_set_cookies(&resp.set_cookies);
             let _ = resp.read_all_bounded(64 * 1024).await;
-            if resp.status == 403 && attempt == 0 {
+            if (resp.status == 401 || resp.status == 403) && attempt == 0 {
                 self.login().await?;
                 continue;
             }
@@ -1696,9 +1877,9 @@ impl QbtHttpSession {
         body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
 
         let ct = format!("multipart/form-data; boundary={boundary}");
-        let url = format!("{}/api/v2/torrents/add", self.base_url);
 
         for attempt in 0..2 {
+            let url = format!("{}/api/v2/torrents/add", self.base_url);
             let opts = HttpRequestOptions {
                 method: "POST",
                 extra_headers: self.auth_headers(Some(&ct)),
@@ -1709,8 +1890,9 @@ impl QbtHttpSession {
                 ..Default::default()
             };
             let mut resp = send_http_request(&url, &opts).await?;
+            self.ingest_set_cookies(&resp.set_cookies);
             let resp_bytes = resp.read_all_bounded(64 * 1024).await?;
-            if resp.status == 403 && attempt == 0 {
+            if (resp.status == 401 || resp.status == 403) && attempt == 0 {
                 self.login().await?;
                 continue;
             }
@@ -1915,6 +2097,236 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(paused_v4_count.load(Ordering::Relaxed), 1);
+        srv.abort();
+    }
+
+    #[test]
+    fn normalize_qbt_base_url_defaults_domains_to_https_and_lan_to_http() {
+        assert_eq!(
+            normalize_qbt_base_url("https://qbittorrent.hckcloud.com/"),
+            "https://qbittorrent.hckcloud.com"
+        );
+        assert_eq!(
+            normalize_qbt_base_url("qbittorrent.hckcloud.com"),
+            "https://qbittorrent.hckcloud.com"
+        );
+        assert_eq!(
+            normalize_qbt_base_url("https://qbittorrent.hckcloud.com/index.html#/torrents"),
+            "https://qbittorrent.hckcloud.com"
+        );
+        assert_eq!(
+            normalize_qbt_base_url("192.168.1.50:8080/"),
+            "http://192.168.1.50:8080"
+        );
+        assert_eq!(
+            normalize_qbt_base_url("192.168.1.50"),
+            "http://192.168.1.50"
+        );
+        assert_eq!(
+            normalize_qbt_base_url("localhost:8080"),
+            "http://localhost:8080"
+        );
+        assert_eq!(
+            normalize_qbt_base_url("nas.local"),
+            "http://nas.local"
+        );
+        assert_eq!(
+            normalize_qbt_base_url("seedbox.example.com:443"),
+            "https://seedbox.example.com:443"
+        );
+    }
+
+    #[tokio::test]
+    async fn qbittorrent_v5_https_host_sid_proxy_cookies_and_redirect_upgrade_work() {
+        // Target server simulates qBittorrent 5.x behind an HTTPS reverse proxy (`nginx`),
+        // issuing `__Host-SID=...` + a proxy cookie, and strictly requiring BOTH cookies
+        // and matching `Origin` header on all API calls.
+        let target_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = target_listener.local_addr().unwrap();
+        let expected_origin = format!("http://{target_addr}");
+
+        let target_srv = tokio::spawn(async move {
+            while let Ok((stream, _)) = target_listener.accept().await {
+                let exp_orig = expected_origin.clone();
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(stream);
+                    let mut req_line = String::new();
+                    if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let mut cl = 0usize;
+                    let mut cookie = String::new();
+                    let mut origin = String::new();
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).await.unwrap_or(0) == 0
+                            || line == "\r\n"
+                            || line == "\n"
+                        {
+                            break;
+                        }
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                cl = v.trim().parse().unwrap_or(0);
+                            } else if k.trim().eq_ignore_ascii_case("cookie") {
+                                cookie = v.trim().to_owned();
+                            } else if k.trim().eq_ignore_ascii_case("origin") {
+                                origin = v.trim().to_owned();
+                            }
+                        }
+                    }
+                    let mut body = vec![0u8; cl];
+                    if cl > 0 {
+                        let _ = reader.read_exact(&mut body).await;
+                    }
+                    let mut s = reader.into_inner();
+                    let mut parts = req_line.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let path = parts.next().unwrap_or("");
+
+                    if path == "/api/v2/auth/login" {
+                        if method != "POST" || origin != exp_orig {
+                            let _ = s
+                                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                                .await;
+                            return;
+                        }
+                        let b_str = String::from_utf8_lossy(&body);
+                        assert!(b_str.contains("username=housecat&password=pw"));
+                        let resp = concat!(
+                            "HTTP/1.1 200 OK\r\n",
+                            "Set-Cookie: __Host-SID=qbt5_https_sid_token; HttpOnly; Secure; SameSite=Strict; path=/\r\n",
+                            "Set-Cookie: nginx_route=backend_a; Path=/; Secure\r\n",
+                            "Content-Length: 3\r\n\r\nOk."
+                        );
+                        let _ = s.write_all(resp.as_bytes()).await;
+                    } else {
+                        let has_host_sid = cookie.contains("__Host-SID=qbt5_https_sid_token");
+                        let has_proxy_cookie = cookie.contains("nginx_route=backend_a");
+                        if !has_host_sid || !has_proxy_cookie {
+                            let _ = s
+                                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\n\r\nForbidden")
+                                .await;
+                            return;
+                        }
+                        let payload = match path {
+                            "/api/v2/app/version" => "v5.1.0",
+                            "/api/v2/app/webapiVersion" => "2.11.4",
+                            "/api/v2/transfer/info" => {
+                                r#"{"dl_info_speed":0,"up_info_speed":0,"dl_rate_limit":0,"up_rate_limit":0,"dht_nodes":200,"connection_status":"connected"}"#
+                            }
+                            _ => "[]",
+                        };
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{payload}",
+                            payload.len()
+                        );
+                        let _ = s.write_all(hdr.as_bytes()).await;
+                    }
+                });
+            }
+        });
+
+        // Front redirector simulates an HTTP -> canonical authority 301 redirect
+        let redirect_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redirect_addr = redirect_listener.local_addr().unwrap();
+        let redirect_srv = tokio::spawn(async move {
+            while let Ok((stream, _)) = redirect_listener.accept().await {
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(stream);
+                    let mut req_line = String::new();
+                    let _ = reader.read_line(&mut req_line).await;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).await.unwrap_or(0) == 0
+                            || line == "\r\n"
+                            || line == "\n"
+                        {
+                            break;
+                        }
+                    }
+                    let path = req_line.split_whitespace().nth(1).unwrap_or("/");
+                    let mut s = reader.into_inner();
+                    let resp = format!(
+                        "HTTP/1.1 301 Moved Permanently\r\nLocation: http://{target_addr}{path}\r\nContent-Length: 0\r\n\r\n"
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let mut sess = QbtHttpSession::connect(QbtServerConfig {
+            base_url: format!("http://{redirect_addr}"),
+            username: "housecat".into(),
+            password: "pw".into(),
+            accept_invalid_certs: false,
+            remember_credentials: false,
+        })
+        .await
+        .expect("__Host-SID + redirect upgrade succeeded");
+
+        assert_eq!(sess.app_version, "v5.1.0");
+        assert_eq!(sess.api_version, "2.11.4");
+        let xfer = sess
+            .get_json("/api/v2/transfer/info")
+            .await
+            .expect("/api/v2/transfer/info succeeded with __Host-SID");
+        assert_eq!(xfer["dht_nodes"], 200);
+
+        redirect_srv.abort();
+        target_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn qbittorrent_connect_fails_fast_when_session_remains_unauthorized() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let srv = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(stream);
+                    let mut req_line = String::new();
+                    if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).await.unwrap_or(0) == 0
+                            || line == "\r\n"
+                            || line == "\n"
+                        {
+                            break;
+                        }
+                    }
+                    let path = req_line.split_whitespace().nth(1).unwrap_or("");
+                    let mut s = reader.into_inner();
+                    if path == "/api/v2/auth/login" {
+                        let _ = s
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nOk.")
+                            .await;
+                    } else {
+                        let _ = s
+                            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\n\r\nForbidden")
+                            .await;
+                    }
+                });
+            }
+        });
+
+        let res = QbtHttpSession::connect(QbtServerConfig {
+            base_url: format!("http://{addr}"),
+            username: "housecat".into(),
+            password: "wrong".into(),
+            accept_invalid_certs: false,
+            remember_credentials: false,
+        })
+        .await;
+
+        assert!(
+            res.is_err(),
+            "connect() must fail immediately when /api/v2/app/version returns 403"
+        );
         srv.abort();
     }
 }

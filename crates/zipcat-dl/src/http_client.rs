@@ -46,9 +46,12 @@ fn shared_tls_connector(accept_invalid_certs: bool) -> TlsConnector {
     }
     TLS_CONNECTOR
         .get_or_init(|| {
-            let root_store = RootCertStore {
+            let mut root_store = RootCertStore {
                 roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
             };
+            for der in zipcat_sys::load_windows_root_ca_ders() {
+                let _ = root_store.add(rustls_pki_types::CertificateDer::from(der));
+            }
             let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
                 rustls::crypto::ring::default_provider(),
             ))
@@ -343,6 +346,9 @@ pub struct HttpResponse {
 impl HttpResponse {
     /// Read the entire response body into memory (up to `max_bytes`).
     pub async fn read_all_bounded(&mut self, max_bytes: usize) -> DlResult<Vec<u8>> {
+        if self.status == 204 || self.status == 304 || (100..200).contains(&self.status) {
+            return Ok(Vec::new());
+        }
         if self.is_chunked {
             let mut out = Vec::new();
             loop {
@@ -381,6 +387,9 @@ impl HttpResponse {
             }
             Ok(out)
         } else if let Some(len) = self.content_length {
+            if len == 0 {
+                return Ok(Vec::new());
+            }
             if len as usize > max_bytes {
                 return Err(DlError::Protocol(format!(
                     "HTTP Content-Length {len} exceeds {max_bytes} byte limit"
@@ -393,16 +402,22 @@ impl HttpResponse {
             let mut out = Vec::new();
             let mut buf = [0u8; 16 * 1024];
             loop {
-                let n = self.reader.read(&mut buf).await?;
-                if n == 0 {
-                    break;
+                match self.reader.read(&mut buf).await {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if out.len() + n > max_bytes {
+                            return Err(DlError::Protocol(format!(
+                                "HTTP body exceeds {max_bytes} byte limit"
+                            )));
+                        }
+                        out.extend_from_slice(&buf[..n]);
+                    }
+                    // Many HTTPS servers / reverse proxies (`nginx`, `Apache`, etc.) close TCP
+                    // at the end of a `Connection: close` unframed body without sending a TLS
+                    // `close_notify` alert, which `rustls` surfaces as `UnexpectedEof`.
+                    Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                    Err(e) => return Err(DlError::Io(e)),
                 }
-                if out.len() + n > max_bytes {
-                    return Err(DlError::Protocol(format!(
-                        "HTTP body exceeds {max_bytes} byte limit"
-                    )));
-                }
-                out.extend_from_slice(&buf[..n]);
             }
             Ok(out)
         }
@@ -482,6 +497,8 @@ pub async fn connect_tcp_with_optional_bind(
 pub async fn send_http_request(url: &str, opts: &HttpRequestOptions) -> DlResult<HttpResponse> {
     let mut current_url = url.trim().to_owned();
     let mut method = opts.method;
+    let mut send_body: Option<&[u8]> = opts.body.as_deref();
+    let mut all_set_cookies = Vec::new();
 
     for _hop in 0..=10 {
         let parsed = ParsedHttpUrl::parse(&current_url)?;
@@ -539,12 +556,18 @@ pub async fn send_http_request(url: &str, opts: &HttpRequestOptions) -> DlResult
 
         for (k, v) in &opts.extra_headers {
             let clean_k = k.trim().replace(['\r', '\n'], "");
+            if send_body.is_none()
+                && (clean_k.eq_ignore_ascii_case("content-type")
+                    || clean_k.eq_ignore_ascii_case("content-length"))
+            {
+                continue;
+            }
             let clean_v = v.trim().replace(['\r', '\n'], "");
             if !clean_k.is_empty() {
                 req.push_str(&format!("{clean_k}: {clean_v}\r\n"));
             }
         }
-        if let Some(ref body_bytes) = opts.body {
+        if let Some(body_bytes) = send_body {
             let has_cl = opts
                 .extra_headers
                 .iter()
@@ -557,7 +580,7 @@ pub async fn send_http_request(url: &str, opts: &HttpRequestOptions) -> DlResult
 
         let mut stream = stream;
         stream.write_all(req.as_bytes()).await?;
-        if let Some(ref body_bytes) = opts.body
+        if let Some(body_bytes) = send_body
             && !body_bytes.is_empty()
         {
             stream.write_all(body_bytes).await?;
@@ -582,7 +605,6 @@ pub async fn send_http_request(url: &str, opts: &HttpRequestOptions) -> DlResult
         })?;
 
         let mut headers = HashMap::new();
-        let mut set_cookies = Vec::new();
         loop {
             let mut line = String::new();
             let read_n = reader.read_line(&mut line).await?;
@@ -593,7 +615,7 @@ pub async fn send_http_request(url: &str, opts: &HttpRequestOptions) -> DlResult
                 let key_low = k.trim().to_ascii_lowercase();
                 let val_trim = v.trim().to_owned();
                 if key_low == "set-cookie" {
-                    set_cookies.push(val_trim.clone());
+                    all_set_cookies.push(val_trim.clone());
                 }
                 headers.insert(key_low, val_trim);
             }
@@ -606,8 +628,13 @@ pub async fn send_http_request(url: &str, opts: &HttpRequestOptions) -> DlResult
             && let Some(loc) = headers.get("location")
         {
             current_url = parsed.resolve_redirect(loc)?;
-            if status == 303 && method != "HEAD" {
+            // Per RFC 9110: 303 (and 301/302 for POST) switch to GET without request body;
+            // 307 and 308 preserve the original HTTP method and body.
+            if (status == 303 && method != "HEAD")
+                || (matches!(status, 301 | 302) && method == "POST")
+            {
                 method = "GET";
+                send_body = None;
             }
             continue;
         }
@@ -654,7 +681,7 @@ pub async fn send_http_request(url: &str, opts: &HttpRequestOptions) -> DlResult
             status,
             final_url: current_url,
             headers,
-            set_cookies,
+            set_cookies: all_set_cookies,
             content_length,
             total_resource_size,
             accepts_byte_ranges,
