@@ -158,7 +158,7 @@ pub fn render_titlebar(ui: &mut Ui, ctx: &egui::Context, app: &mut ZipCatApp, p:
 
                 let active_idx = app.active_tab_index();
                 for (idx, tab) in app.tabs.iter().enumerate() {
-                    let is_active = idx == active_idx;
+                    let is_active = idx == active_idx && !app.downloads_view_active;
                     let title = tab.tab_title();
                     let is_enc = tab.is_encrypted_archive() || tab.is_veracrypt();
                     let is_arch = tab.is_in_archive();
@@ -187,6 +187,7 @@ pub fn render_titlebar(ui: &mut Ui, ctx: &egui::Context, app: &mut ZipCatApp, p:
                 }
 
                 if let Some(idx) = switch_to {
+                    app.downloads_view_active = false;
                     app.active_tab = idx;
                     app.secondary_focused = false;
                     app.sync_inspector();
@@ -214,6 +215,7 @@ pub fn render_titlebar(ui: &mut Ui, ctx: &egui::Context, app: &mut ZipCatApp, p:
                     },
                 );
                 if plus_resp.on_hover_text("New Explorer Tab (Ctrl+T)").clicked() {
+                    app.downloads_view_active = false;
                     app.add_new_tab();
                 }
 
@@ -591,6 +593,28 @@ pub fn render_action_ribbon(ui: &mut Ui, ctx: &egui::Context, app: &mut ZipCatAp
                     app.open_vc_manager(crate::vc_modals_ui::VcModalTab::Mount, None, is_sec);
                 }
 
+                let dl_snap = app.dl.snapshot();
+                let dl_live = dl_snap.active_downloads + dl_snap.seeding_torrents;
+                let dl_lbl = if dl_live > 0 {
+                    format!("Downloads ({dl_live})")
+                } else {
+                    "Downloads".to_owned()
+                };
+                if theme::pill_toggle_button(
+                    ui,
+                    app.downloads_view_active,
+                    icon::DOWNLOADS,
+                    Some(&dl_lbl),
+                    p,
+                )
+                .on_hover_text(
+                    "Multi-Threaded Chunked Web Downloader, BitTorrent Client & VPN Guard (Ctrl+J)",
+                )
+                .clicked()
+                {
+                    app.downloads_view_active = !app.downloads_view_active;
+                }
+
                 // Right side: Compact Pill Toggles (Inspector, Transfers, Dual Pane) + Recessed Filter Box
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -790,6 +814,20 @@ pub fn render_sidebar(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
                 app.open_vc_manager(crate::vc_modals_ui::VcModalTab::Mount, None, is_sec);
             }
 
+            if theme::sidebar_nav_item(
+                ui,
+                app.downloads_view_active,
+                collapsed,
+                icon::DOWNLOADS,
+                theme::BLUE,
+                "Downloads & Torrents",
+                p,
+            )
+            .clicked()
+            {
+                app.downloads_view_active = !app.downloads_view_active;
+            }
+
             ui.add_space(8.0);
             let (div_top, _) =
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
@@ -859,6 +897,7 @@ pub fn render_sidebar(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
                     resp
                 };
                 if resp.clicked() {
+                    app.downloads_view_active = false;
                     if target_is_secondary {
                         app.secondary_pane.navigate_local(place.path.clone(), true);
                     } else {
@@ -880,6 +919,7 @@ pub fn render_sidebar(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
                 if theme::sidebar_nav_item(ui, is_here, collapsed, icon::LOCK, PURPLE, &label, p)
                     .clicked()
                 {
+                    app.downloads_view_active = false;
                     app.open_mounted_vc_in_pane(m.id, target_is_secondary);
                 }
             }
@@ -909,6 +949,7 @@ pub fn render_sidebar(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
                     resp
                 };
                 if resp.clicked() {
+                    app.downloads_view_active = false;
                     if target_is_secondary {
                         app.secondary_pane.navigate_local(drive.clone(), true);
                     } else {
@@ -946,6 +987,66 @@ pub fn render_sidebar(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
 
 /// Quiet, clean 26px Bottom Status Bar.
 pub fn render_statusbar(ui: &mut Ui, app: &ZipCatApp, p: &Palette) {
+    if app.downloads_view_active {
+        let snap = app.dl.snapshot();
+        egui::Panel::bottom("statusbar")
+            .exact_size(26.0)
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(p.titlebar_bg)
+                    .inner_margin(Margin::symmetric(14, 0)),
+            )
+            .show(ui, |ui| {
+                let rect = ui.max_rect();
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(rect.left() - 14.0, rect.top()),
+                        Pos2::new(rect.right() + 14.0, rect.top()),
+                    ],
+                    Stroke::new(1.0_f32, p.border_surf),
+                );
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    let vpn_col = if snap.vpn_status.is_protected() {
+                        GREEN
+                    } else {
+                        WARN
+                    };
+                    ui.label(
+                        RichText::new(snap.vpn_status.toolbar_badge())
+                            .size(11.4)
+                            .strong()
+                            .color(vpn_col),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "{} tasks ({} active, {} seeding) · ⬇ {}/s · ⬆ {}/s",
+                            snap.rows.len(),
+                            snap.active_downloads,
+                            snap.seeding_torrents,
+                            format_bytes(snap.global_down_bps),
+                            format_bytes(snap.global_up_bps)
+                        ))
+                        .size(11.5)
+                        .color(p.text_secondary),
+                    );
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "DHT: {} nodes · {}",
+                                snap.dht_nodes,
+                                snap.port_status.badge_text(snap.listen_port)
+                            ))
+                            .size(11.4)
+                            .color(p.text_weak),
+                        );
+                    });
+                });
+            });
+        return;
+    }
     let (items_label, sel_label, unencrypted_warn) = match &app.active_pane().location {
         PaneLocation::Local { items, .. } => {
             let total_bytes: u64 = items.iter().filter(|i| !i.is_dir).map(|i| i.size).sum();

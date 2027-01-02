@@ -6189,11 +6189,12 @@ dependencies = [
 
 [[package]]
 name = "zipcat-cli"
-version = "1.4.3"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "clap",
  "zipcat-core",
+ "zipcat-dl",
  "zipcat-net",
  "zipcat-sys",
  "zipcat-vc",
@@ -6201,7 +6202,7 @@ dependencies = [
 
 [[package]]
 name = "zipcat-core"
-version = "1.4.3"
+version = "1.5.0"
 dependencies = [
  "blake3",
  "crc32fast",
@@ -6221,8 +6222,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "zipcat-dl"
+version = "1.5.0"
+dependencies = [
+ "rand 0.8.8",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+ "thiserror 2.0.30",
+ "tokio",
+ "tokio-rustls",
+ "webpki-roots 0.26.11",
+ "zipcat-sys",
+]
+
+[[package]]
 name = "zipcat-gui"
-version = "1.4.3"
+version = "1.5.0"
 dependencies = [
  "eframe",
  "egui_extras",
@@ -6233,6 +6252,7 @@ dependencies = [
  "winresource",
  "zeroize",
  "zipcat-core",
+ "zipcat-dl",
  "zipcat-net",
  "zipcat-sys",
  "zipcat-vc",
@@ -6240,7 +6260,7 @@ dependencies = [
 
 [[package]]
 name = "zipcat-net"
-version = "1.4.3"
+version = "1.5.0"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2 0.5.3",
@@ -6267,7 +6287,7 @@ dependencies = [
 
 [[package]]
 name = "zipcat-shell"
-version = "1.4.3"
+version = "1.5.0"
 dependencies = [
  "windows-sys 0.59.0",
  "zipcat-sys",
@@ -6275,7 +6295,7 @@ dependencies = [
 
 [[package]]
 name = "zipcat-sys"
-version = "1.4.3"
+version = "1.5.0"
 dependencies = [
  "windows-sys 0.59.0",
  "zeroize",
@@ -6283,7 +6303,7 @@ dependencies = [
 
 [[package]]
 name = "zipcat-vc"
-version = "1.4.3"
+version = "1.5.0"
 dependencies = [
  "aes 0.8.4",
  "argon2 0.5.3",

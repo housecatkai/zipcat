@@ -11,6 +11,12 @@ use zipcat_core::updater::{
     check_for_update, detect_install_mode, download_and_verify, launch_installer,
 };
 use zipcat_core::{ArchiveFormat, CompressionLevel};
+use zipcat_core::fs_nav::format_bytes;
+use zipcat_dl::{
+    DEFAULT_BT_LISTEN_PORT, DEFAULT_HTTP_CHUNKS, DownloadEngineSettings, DownloadManager,
+    DownloadStatus, HttpDownloadConfig, MagnetUri, PostDownloadAction, TorrentLaunchOptions,
+    TorrentMetainfo, TorrentSource,
+};
 use zipcat_net::{
     AuthConfig, CredentialVault, DEFAULT_CONCURRENT_TRANSFERS, NetError, NetManager, SecretText,
     SiteProfile, TransferConflictPolicy, TransferRequest, parent_remote_path, parse_remote_uri,
@@ -25,7 +31,7 @@ use zipcat_vc::{
 #[command(
     name = "zc",
     version,
-    about = "ZipCat — Fast, multi-threaded Rust archive, ZipCat Encryption System & SFTP/FTPS manager"
+    about = "ZipCat — Fast, multi-threaded Rust archive, ZipCat Encryption System, Chunked Downloader, BitTorrent & SFTP/FTPS manager"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -88,6 +94,12 @@ enum Command {
     Vc {
         #[command(subcommand)]
         action: VcCommand,
+    },
+    /// Multi-threaded chunked web downloader, link parser, BitTorrent client & VPN status check
+    #[command(alias = "download")]
+    Dl {
+        #[command(subcommand)]
+        action: DlCommand,
     },
     /// Check GitHub Releases for a newer version of ZipCat and install it
     Update {
@@ -162,6 +174,65 @@ enum NetCommand {
 enum ServerOpKind {
     Copy,
     Move,
+}
+
+#[derive(Subcommand)]
+enum DlCommand {
+    /// Download a file over HTTP/HTTPS using multi-threaded byte-range chunks & work-stealing
+    Get {
+        url: String,
+        #[arg(short, long, default_value = ".")]
+        output: PathBuf,
+        #[arg(short = 'c', long, default_value_t = DEFAULT_HTTP_CHUNKS)]
+        chunks: usize,
+        #[arg(long, default_value_t = 0)]
+        limit_kib: u64,
+        #[arg(long)]
+        sha256: Option<String>,
+    },
+    /// Parse and probe downloadable links & magnets from a text file or scraped webpage URL
+    Parse {
+        /// Webpage URL (with --scrape) or path to a local text/HTML file
+        source: String,
+        #[arg(long)]
+        scrape: bool,
+    },
+    /// Download a .torrent file or magnet:? URI via ZipCat's pure-Rust BitTorrent + DHT engine
+    Torrent {
+        /// Path to a .torrent file or a magnet:?xt=urn:btih:... URI
+        target: String,
+        #[arg(short, long, default_value = ".")]
+        output: PathBuf,
+        #[arg(long, default_value_t = DEFAULT_BT_LISTEN_PORT)]
+        port: u16,
+        #[arg(long)]
+        no_dht: bool,
+        #[arg(long)]
+        no_upnp: bool,
+        #[arg(long, default_value_t = 0)]
+        down_kib: u64,
+        #[arg(long, default_value_t = 0)]
+        up_kib: u64,
+        #[arg(long)]
+        sequential: bool,
+        /// Abort unless an active full-tunnel VPN connection is detected (also pauses if VPN drops)
+        #[arg(long)]
+        require_vpn: bool,
+    },
+    /// Check current Windows VPN tunnel & split-tunnel routing protection status
+    Vpn,
+    /// Register, unregister, or inspect per-user `magnet:` & `.torrent` association
+    Magnet {
+        #[arg(value_enum)]
+        action: MagnetActionArg,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum MagnetActionArg {
+    Register,
+    Unregister,
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -471,6 +542,7 @@ fn main() -> Result<()> {
         }
         Command::Net { action } => run_net_command(action)?,
         Command::Vc { action } => run_vc_command(action)?,
+        Command::Dl { action } => run_dl_command(action)?,
         Command::Update { check_only } => {
             let mode = detect_install_mode();
             match check_for_update(env!("CARGO_PKG_VERSION"), mode)? {
@@ -961,6 +1033,246 @@ fn run_vc_command(action: VcCommand) -> Result<()> {
                     row.encrypt_mib_s,
                     row.decrypt_mib_s
                 );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn run_dl_command(action: DlCommand) -> Result<()> {
+    use std::io::Write as _;
+
+    match action {
+        DlCommand::Vpn => {
+            let rep = zipcat_sys::detect_vpn_status();
+            println!("VPN Protection Status : {}", rep.state.label());
+            println!("Summary               : {}", rep.detail);
+            if let Some(ref name) = rep.active_vpn_name {
+                println!("Active VPN Adapter    : {name}");
+            }
+            if let Some(ip) = rep.active_vpn_ip {
+                println!("Active Tunnel IP      : {ip}");
+            }
+            if let Some(ref def_if) = rep.default_route_adapter {
+                println!("Default Route Adapter : {def_if}");
+            }
+            if !rep.vpn_interfaces.is_empty() {
+                println!("\nDetected VPN Tunnel Interfaces:");
+                for vif in &rep.vpn_interfaces {
+                    println!(
+                        "  - {} ({}) [{}] IP={:?}",
+                        vif.friendly_name,
+                        vif.description,
+                        if vif.is_up { "UP" } else { "DOWN" },
+                        vif.primary_ip()
+                    );
+                }
+            }
+        }
+        DlCommand::Magnet { action } => match action {
+            MagnetActionArg::Status => {
+                println!(
+                    "Magnet & .torrent handler registered: {}",
+                    zipcat_sys::is_magnet_handler_registered()
+                );
+            }
+            MagnetActionArg::Register => {
+                let exe = std::env::current_exe()?;
+                let zipcat_gui = exe.with_file_name("zipcat.exe");
+                let target_exe = if zipcat_gui.is_file() { zipcat_gui } else { exe };
+                let res = zipcat_sys::register_magnet_handler(&target_exe)?;
+                println!(
+                    "Registered magnet: & .torrent handler -> {}",
+                    target_exe.display()
+                );
+                if res.opened_system_default_apps {
+                    println!(
+                        "Opened Windows Default Apps — confirm ZipCat for magnet links if locked by UserChoice."
+                    );
+                }
+            }
+            MagnetActionArg::Unregister => {
+                zipcat_sys::unregister_magnet_handler()?;
+                println!("Unregistered ZipCat magnet: & .torrent associations.");
+            }
+        },
+        DlCommand::Parse { source, scrape } => {
+            let mgr = DownloadManager::default();
+            let payload = if scrape {
+                source
+            } else if PathBuf::from(&source).is_file() {
+                std::fs::read_to_string(&source)?
+            } else {
+                source
+            };
+            let rx = mgr.spawn_parse_and_probe(payload, scrape);
+            let list = rx
+                .recv()
+                .map_err(|e| anyhow!("Probe channel closed: {e}"))?
+                .map_err(|e| anyhow!(e))?;
+            println!(
+                "{:<10} {:<12} {:>12}  FILENAME & URL",
+                "CATEGORY", "MODE", "SIZE"
+            );
+            println!("{}", "-".repeat(78));
+            for c in list {
+                let mode = if c.supports_ranges {
+                    "MULTI-CHUNK"
+                } else {
+                    "1-STREAM"
+                };
+                let sz = c
+                    .size_bytes
+                    .map(format_bytes)
+                    .unwrap_or_else(|| "—".into());
+                println!(
+                    "{:<10} {:<12} {:>12}  {} ({})",
+                    c.category.label(),
+                    mode,
+                    sz,
+                    c.filename,
+                    c.url
+                );
+            }
+        }
+        DlCommand::Get {
+            url,
+            output,
+            chunks,
+            limit_kib,
+            sha256,
+        } => {
+            let mgr = DownloadManager::new(DownloadEngineSettings {
+                default_http_chunks: chunks,
+                dht_enabled: false,
+                upnp_enabled: false,
+                ..Default::default()
+            });
+            let mut cfg = HttpDownloadConfig::new(url, output);
+            cfg.max_chunks = chunks;
+            cfg.expected_sha256 = sha256;
+            let id = mgr.enqueue_http_download(cfg, limit_kib, PostDownloadAction::None);
+
+            loop {
+                std::thread::sleep(Duration::from_millis(250));
+                let snap = mgr.snapshot();
+                let Some(row) = snap.rows.into_iter().find(|r| r.id == id) else {
+                    break;
+                };
+                print!(
+                    "\r{:>5.1}%  {}  ({}/s, {} chunks)   ",
+                    row.progress * 100.0,
+                    row.name,
+                    format_bytes(row.down_bps),
+                    row.chunk_or_worker_count
+                );
+                let _ = std::io::stdout().flush();
+                if row.status == DownloadStatus::Completed {
+                    println!(
+                        "\nCompleted -> {}",
+                        row.output_path.unwrap_or(row.save_dir).display()
+                    );
+                    break;
+                } else if row.status == DownloadStatus::Failed {
+                    println!();
+                    return Err(anyhow!(row.status_detail));
+                }
+            }
+        }
+        DlCommand::Torrent {
+            target,
+            output,
+            port,
+            no_dht,
+            no_upnp,
+            down_kib,
+            up_kib,
+            sequential,
+            require_vpn,
+        } => {
+            let vpn = zipcat_sys::detect_vpn_status();
+            if !vpn.is_protected() {
+                if require_vpn {
+                    return Err(anyhow!(
+                        "VPN required (--require-vpn), current status: {} — {}",
+                        vpn.state.label(),
+                        vpn.detail
+                    ));
+                }
+                eprintln!(
+                    "WARNING [{}]: {}\n(Connect to a VPN before torrenting, or pass --require-vpn to enforce VPN Kill-Switch.)",
+                    vpn.state.label(),
+                    vpn.detail
+                );
+            } else {
+                println!("VPN Shield Verified: {}", vpn.toolbar_badge());
+            }
+
+            let source = if target.len() >= 8 && target[..8].eq_ignore_ascii_case("magnet:?") {
+                TorrentSource::Magnet(MagnetUri::parse(&target)?)
+            } else {
+                let bytes = std::fs::read(&target)?;
+                TorrentSource::Metainfo(Box::new(TorrentMetainfo::parse_bytes(&bytes)?))
+            };
+
+            let mgr = DownloadManager::new(DownloadEngineSettings {
+                listen_port: port,
+                upnp_enabled: !no_upnp,
+                dht_enabled: !no_dht,
+                vpn_killswitch: require_vpn,
+                ..Default::default()
+            });
+
+            let id = mgr.enqueue_torrent(
+                TorrentLaunchOptions {
+                    source,
+                    save_dir: output,
+                    sequential,
+                    initial_priorities: None,
+                    seed_ratio_limit: Some(0.0),
+                    start_paused: false,
+                    wait_for_vpn: false,
+                    dht_enabled: !no_dht,
+                    pex_enabled: true,
+                    lsd_enabled: true,
+                    preserve_motw: true,
+                    initial_peers: Vec::new(),
+                },
+                down_kib,
+                up_kib,
+                PostDownloadAction::None,
+            );
+
+            loop {
+                std::thread::sleep(Duration::from_millis(500));
+                let snap = mgr.snapshot();
+                let Some(row) = snap.rows.into_iter().find(|r| r.id == id) else {
+                    break;
+                };
+                print!(
+                    "\r{:>5.1}%  [{}]  {}  ⬇ {}/s  ⬆ {}/s  ({} peers, DHT {})   ",
+                    row.progress * 100.0,
+                    row.status.label(),
+                    row.name,
+                    format_bytes(row.down_bps),
+                    format_bytes(row.up_bps),
+                    row.peers_connected,
+                    snap.dht_nodes
+                );
+                let _ = std::io::stdout().flush();
+                if matches!(row.status, DownloadStatus::Completed | DownloadStatus::Seeding) {
+                    println!(
+                        "\nCompleted -> {}",
+                        row.output_path.unwrap_or(row.save_dir).display()
+                    );
+                    break;
+                } else if matches!(
+                    row.status,
+                    DownloadStatus::Failed | DownloadStatus::PausedVpnDrop
+                ) {
+                    println!();
+                    return Err(anyhow!(row.status_detail));
+                }
             }
         }
     }

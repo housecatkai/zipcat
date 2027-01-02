@@ -34,19 +34,28 @@ use zipcat_net::{
     TransferConflictPolicy, TransferRequest, join_remote_path, normalize_remote_path,
     parent_remote_path, parse_remote_uri,
 };
+use zipcat_dl::{
+    DEFAULT_BT_LISTEN_PORT, DEFAULT_HTTP_CHUNKS, DownloadEngineSettings, DownloadManager,
+    MagnetUri, ParsedLinkKind, PostDownloadAction, TorrentLaunchOptions, TorrentSource,
+    parse_links_from_text,
+};
 use zipcat_vc::{
     CreateContainerOptions, VcEntry, VcManager, VcMountId, VcMountOptions, VcMountSummary,
     create_veracrypt_container, is_veracrypt_extension,
 };
 
+use crate::downloads_ui::{
+    DownloadsUiState, PendingVpnAction, PendingVpnTorrentLaunch, default_downloads_folder,
+    enqueue_http_from_candidate,
+};
 use crate::theme::AppTheme;
 use crate::vc_modals_ui::{VcMkdirModalState, VcModalState, VcModalTab};
 
-const PREFS_SCHEMA_VERSION: u32 = 4;
+const PREFS_SCHEMA_VERSION: u32 = 5;
 
 /// User UI preferences persisted in `%LOCALAPPDATA%\ZipCat\preferences.json`.
 ///
-/// Deliberately stores **zero** file paths, recent archives, remote hostnames, or activity history.
+/// Deliberately stores **zero** file paths, recent archives, remote hostnames, URLs, or download history.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UserPreferences {
@@ -62,6 +71,16 @@ pub struct UserPreferences {
     pub show_inspector: bool,
     pub dual_pane: bool,
     pub dismissed_default_app_prompt: bool,
+    pub dl_http_chunks: usize,
+    pub dl_global_down_kib: u64,
+    pub dl_global_up_kib: u64,
+    pub dl_listen_port: u16,
+    pub dl_upnp: bool,
+    pub dl_dht: bool,
+    pub dl_pex: bool,
+    pub dl_lsd: bool,
+    pub dl_vpn_killswitch: bool,
+    pub dl_bound_vpn_adapter: Option<String>,
 }
 
 impl Default for UserPreferences {
@@ -79,6 +98,16 @@ impl Default for UserPreferences {
             show_inspector: false,
             dual_pane: false,
             dismissed_default_app_prompt: false,
+            dl_http_chunks: DEFAULT_HTTP_CHUNKS,
+            dl_global_down_kib: 0,
+            dl_global_up_kib: 0,
+            dl_listen_port: DEFAULT_BT_LISTEN_PORT,
+            dl_upnp: true,
+            dl_dht: true,
+            dl_pex: true,
+            dl_lsd: true,
+            dl_vpn_killswitch: false,
+            dl_bound_vpn_adapter: None,
         }
     }
 }
@@ -112,6 +141,10 @@ impl UserPreferences {
             loaded.concurrent_transfers = DEFAULT_CONCURRENT_TRANSFERS;
         }
         loaded.concurrent_transfers = loaded.concurrent_transfers.clamp(1, 8);
+        loaded.dl_http_chunks = loaded.dl_http_chunks.clamp(1, 32);
+        if loaded.dl_listen_port < 1024 {
+            loaded.dl_listen_port = DEFAULT_BT_LISTEN_PORT;
+        }
         if loaded.schema_version < PREFS_SCHEMA_VERSION {
             loaded.schema_version = PREFS_SCHEMA_VERSION;
             loaded.save();
@@ -128,11 +161,12 @@ impl UserPreferences {
     }
 }
 
-/// Command-line launch request (either normal startup or invoked from Windows Explorer's ZipCat menu).
+/// Command-line launch request (normal startup, Explorer context menu, or `magnet:` / URL / `.torrent` handoff).
 #[derive(Debug, Clone)]
 pub enum LaunchRequest {
     Normal(Option<PathBuf>),
     ShellAction { verb: String, paths: Vec<PathBuf> },
+    DownloadTarget(String),
 }
 
 pub fn parse_launch_args() -> LaunchRequest {
@@ -187,8 +221,15 @@ pub fn parse_launch_args() -> LaunchRequest {
             verb: v,
             paths: direct_paths,
         }
+    } else if let Some(first) = direct_paths.into_iter().next() {
+        let raw = first.to_string_lossy().into_owned();
+        if zipcat_sys::is_download_ipc_argument(&raw) {
+            LaunchRequest::DownloadTarget(raw)
+        } else {
+            LaunchRequest::Normal(Some(first))
+        }
     } else {
-        LaunchRequest::Normal(direct_paths.into_iter().next())
+        LaunchRequest::Normal(None)
     }
 }
 
@@ -1621,6 +1662,11 @@ pub struct ZipCatApp {
     pub vc_modal: VcModalState,
     pub vc_mkdir_modal: Option<VcMkdirModalState>,
 
+    pub dl: DownloadManager,
+    pub dl_ui: DownloadsUiState,
+    pub downloads_view_active: bool,
+    pub ipc_rx: Receiver<String>,
+
     pub compress_modal: CompressModalState,
     pub extract_modal: ExtractModalState,
     pub encrypt_modal: EncryptModalState,
@@ -1654,6 +1700,27 @@ impl ZipCatApp {
         net.transfers.set_max_workers(prefs.concurrent_transfers);
         let vault = CredentialVault::load_default();
 
+        let dl = DownloadManager::new(DownloadEngineSettings {
+            default_http_chunks: prefs.dl_http_chunks,
+            global_down_limit_kib: prefs.dl_global_down_kib,
+            global_up_limit_kib: prefs.dl_global_up_kib,
+            listen_port: prefs.dl_listen_port,
+            upnp_enabled: prefs.dl_upnp,
+            dht_enabled: prefs.dl_dht,
+            pex_enabled: prefs.dl_pex,
+            lsd_enabled: prefs.dl_lsd,
+            vpn_killswitch: prefs.dl_vpn_killswitch,
+            bound_vpn_adapter: prefs.dl_bound_vpn_adapter.clone(),
+            default_seed_ratio: Some(1.0),
+        });
+        let mut dl_ui = DownloadsUiState::default();
+        dl_ui.link_modal.chunks_per_file = prefs.dl_http_chunks;
+
+        let (ipc_tx, ipc_rx) = mpsc::channel::<String>();
+        zipcat_sys::spawn_ipc_listener(move |payload| {
+            let _ = ipc_tx.send(payload);
+        });
+
         let mut app = Self {
             prefs,
             hwnd: 0,
@@ -1680,6 +1747,10 @@ impl ZipCatApp {
             vc: Arc::new(VcManager::new()),
             vc_modal: VcModalState::default(),
             vc_mkdir_modal: None,
+            dl,
+            dl_ui,
+            downloads_view_active: false,
+            ipc_rx,
             compress_modal: CompressModalState::default(),
             extract_modal: ExtractModalState::default(),
             encrypt_modal: EncryptModalState::default(),
@@ -1701,6 +1772,9 @@ impl ZipCatApp {
             LaunchRequest::Normal(None) => {}
             LaunchRequest::ShellAction { verb, paths } => {
                 app.handle_shell_invocation(&verb, paths);
+            }
+            LaunchRequest::DownloadTarget(raw) => {
+                app.handle_incoming_download_arg(raw);
             }
         }
         if app.prefs.show_inspector {
@@ -2549,7 +2623,13 @@ impl ZipCatApp {
         if path.is_dir() {
             self.tabs[0].navigate_local(path, false);
         } else if path.is_file() {
-            if ArchiveFormat::from_path(&path).is_some() {
+            if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("torrent"))
+            {
+                self.handle_incoming_download_arg(path.display().to_string());
+            } else if ArchiveFormat::from_path(&path).is_some() {
                 self.try_enter_archive(path, None, false);
             } else if is_veracrypt_extension(&path) {
                 if let Some(parent) = path.parent() {
@@ -3882,6 +3962,92 @@ impl ZipCatApp {
     }
 
     pub fn poll_background_tasks(&mut self, ctx: &eframe::egui::Context) {
+        // 0. Poll single-instance Named Pipe IPC for `magnet:?` links, download URLs, or `.torrent` files
+        while let Ok(payload) = self.ipc_rx.try_recv() {
+            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+            self.handle_incoming_download_arg(payload);
+            ctx.request_repaint();
+        }
+
+        // Poll async batch link parser / webpage scraper results
+        if let Some(ref rx) = self.dl_ui.link_modal.probe_rx
+            && let Ok(res) = rx.try_recv()
+        {
+            self.dl_ui.link_modal.probing = false;
+            self.dl_ui.link_modal.probe_rx = None;
+            match res {
+                Ok(cands) => {
+                    if cands.is_empty() {
+                        self.dl_ui.link_modal.error =
+                            Some("No downloadable HTTP/HTTPS links or magnet URIs found.".into());
+                    } else {
+                        self.dl_ui.link_modal.candidates = cands;
+                        self.dl_ui.link_modal.error = None;
+                    }
+                }
+                Err(e) => {
+                    self.dl_ui.link_modal.error = Some(e);
+                }
+            }
+            ctx.request_repaint();
+        }
+
+        // Poll async remote `.torrent` URL fetch
+        if let Some(ref rx) = self.dl_ui.torrent_modal.remote_torrent_rx
+            && let Ok(res) = rx.try_recv()
+        {
+            self.dl_ui.torrent_modal.remote_torrent_rx = None;
+            match res {
+                Ok(meta) => {
+                    self.dl_ui.torrent_modal.file_priorities = meta
+                        .info
+                        .files
+                        .iter()
+                        .map(|f| {
+                            if f.is_padding {
+                                zipcat_dl::FilePriority::Skip
+                            } else {
+                                zipcat_dl::FilePriority::Normal
+                            }
+                        })
+                        .collect();
+                    self.dl_ui.torrent_modal.loaded_metainfo = Some(meta);
+                    self.dl_ui.torrent_modal.parsed_magnet = None;
+                    self.dl_ui.torrent_modal.error = None;
+                    self.dl_ui.torrent_modal.open = true;
+                }
+                Err(e) => {
+                    self.show_toast(format!("Failed to load remote .torrent: {e}"));
+                }
+            }
+            ctx.request_repaint();
+        }
+
+        // Drain completed download post-actions (`Open in ZipCat Explorer` or `Auto-Extract Archive`)
+        for done in self.dl.drain_completed_actions() {
+            match done.action {
+                PostDownloadAction::None => {}
+                PostDownloadAction::OpenInExplorer => {
+                    self.open_completed_download_in_explorer(done.output_path);
+                }
+                PostDownloadAction::AutoExtract => {
+                    if ArchiveFormat::from_path(&done.output_path).is_some() {
+                        let stem = clean_archive_stem(&done.output_path);
+                        let dest = done
+                            .output_path
+                            .parent()
+                            .map(Path::to_path_buf)
+                            .unwrap_or_else(default_downloads_folder)
+                            .join(stem);
+                        self.quick_extract_archive(done.output_path, dest, None);
+                    } else {
+                        self.open_completed_download_in_explorer(done.output_path);
+                    }
+                }
+            }
+            ctx.request_repaint();
+        }
         if self.vault.check_idle_lock() {
             self.show_toast("Credential vault auto-locked after idle timeout");
             ctx.request_repaint();
@@ -4761,6 +4927,349 @@ impl ZipCatApp {
             tracker,
             rx,
         });
+    }
+
+    // ========================================================================
+    // Downloads, Link Parser, BitTorrent & VPN Guard Actions
+    // ========================================================================
+
+    pub fn open_link_grabber_modal(&mut self, prefill: Option<String>) {
+        self.downloads_view_active = true;
+        self.dl_ui.link_modal.chunks_per_file = self.prefs.dl_http_chunks;
+        self.dl_ui.link_modal.error = None;
+        if let Some(txt) = prefill {
+            self.dl_ui.link_modal.raw_text = txt;
+            self.dl_ui.link_modal.candidates =
+                parse_links_from_text(&self.dl_ui.link_modal.raw_text, None);
+        }
+        self.dl_ui.link_modal.open = true;
+    }
+
+    pub fn open_add_torrent_modal(&mut self, prefill: Option<String>) {
+        self.downloads_view_active = true;
+        self.dl.refresh_vpn_now();
+        self.dl_ui.torrent_modal.error = None;
+        if let Some(input) = prefill {
+            self.dl_ui.torrent_modal.magnet_or_path_input = input;
+            self.dl_ui.torrent_modal.parse_input_string();
+        }
+        self.dl_ui.torrent_modal.open = true;
+    }
+
+    pub fn open_bt_network_settings_modal(&mut self) {
+        let snap = self.dl.snapshot();
+        let m = &mut self.dl_ui.net_settings_modal;
+        m.port_input = snap.listen_port.to_string();
+        m.upnp_enabled = snap.upnp_enabled;
+        m.dht_enabled = snap.dht_enabled;
+        m.pex_enabled = snap.pex_enabled;
+        m.lsd_enabled = snap.lsd_enabled;
+        m.global_down_kib_input = snap.global_down_limit_kib.to_string();
+        m.global_up_kib_input = snap.global_up_limit_kib.to_string();
+        m.default_http_chunks = self.prefs.dl_http_chunks;
+        m.vpn_killswitch = snap.vpn_killswitch;
+        m.selected_vpn_adapter = snap.bound_vpn_adapter.unwrap_or_default();
+        m.open = true;
+    }
+
+    pub fn apply_bt_network_settings_modal(&mut self) {
+        let m = &self.dl_ui.net_settings_modal;
+        let port = m
+            .port_input
+            .trim()
+            .parse::<u16>()
+            .unwrap_or(DEFAULT_BT_LISTEN_PORT)
+            .max(1024);
+        let dn_kib = m.global_down_kib_input.trim().parse::<u64>().unwrap_or(0);
+        let up_kib = m.global_up_kib_input.trim().parse::<u64>().unwrap_or(0);
+        let adapter_opt = (!m.selected_vpn_adapter.trim().is_empty())
+            .then(|| m.selected_vpn_adapter.trim().to_owned());
+
+        self.prefs.dl_listen_port = port;
+        self.prefs.dl_upnp = m.upnp_enabled;
+        self.prefs.dl_dht = m.dht_enabled;
+        self.prefs.dl_pex = m.pex_enabled;
+        self.prefs.dl_lsd = m.lsd_enabled;
+        self.prefs.dl_global_down_kib = dn_kib;
+        self.prefs.dl_global_up_kib = up_kib;
+        self.prefs.dl_http_chunks = m.default_http_chunks;
+        self.prefs.dl_vpn_killswitch = m.vpn_killswitch;
+        self.prefs.dl_bound_vpn_adapter = adapter_opt.clone();
+        self.prefs.save();
+
+        self.dl.set_listen_port_and_upnp(port, m.upnp_enabled);
+        self.dl
+            .set_dht_pex_lsd(m.dht_enabled, m.pex_enabled, m.lsd_enabled);
+        self.dl.set_global_down_limit_kib(dn_kib);
+        self.dl.set_global_up_limit_kib(up_kib);
+        self.dl.set_vpn_killswitch(m.vpn_killswitch, adapter_opt);
+
+        self.dl_ui.net_settings_modal.open = false;
+        self.show_toast("Saved Download, BitTorrent & VPN Guard settings");
+    }
+
+    pub fn toggle_magnet_handler(&mut self, enable: bool) {
+        let Ok(exe_path) = std::env::current_exe() else {
+            self.show_toast("Unable to resolve current executable path");
+            return;
+        };
+        if enable {
+            match zipcat_sys::register_magnet_handler(&exe_path) {
+                Ok(res) => {
+                    self.dl_ui.magnet_registered = true;
+                    if res.opened_system_default_apps {
+                        self.show_toast(
+                            "Registered ZipCat for magnet: & .torrent — confirm in Windows Default Apps",
+                        );
+                    } else {
+                        self.show_toast(
+                            "ZipCat is now your default handler for magnet: links & .torrent files",
+                        );
+                    }
+                }
+                Err(e) => {
+                    self.show_toast(format!("Magnet registration failed: {e}"));
+                }
+            }
+        } else {
+            match zipcat_sys::unregister_magnet_handler() {
+                Ok(()) => {
+                    self.dl_ui.magnet_registered = zipcat_sys::is_magnet_handler_registered();
+                    self.show_toast("Removed ZipCat magnet: & .torrent association");
+                }
+                Err(e) => {
+                    self.show_toast(format!("Failed to unregister magnet handler: {e}"));
+                }
+            }
+        }
+    }
+
+    pub fn handle_incoming_download_arg(&mut self, raw: String) {
+        let trimmed = raw.trim().trim_matches('"').to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.downloads_view_active = true;
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("magnet:?") || lower.ends_with(".torrent") {
+            if lower.starts_with("http://") || lower.starts_with("https://") {
+                self.dl_ui.torrent_modal.remote_torrent_rx =
+                    Some(self.dl.spawn_fetch_remote_torrent(trimmed));
+                self.show_toast("Fetching remote .torrent file…");
+            } else {
+                self.open_add_torrent_modal(Some(trimmed));
+            }
+        } else if lower.starts_with("http://") || lower.starts_with("https://") {
+            self.open_link_grabber_modal(Some(trimmed));
+        }
+    }
+
+    pub fn handle_pasted_download_text(&mut self, clip: String) {
+        let cands = parse_links_from_text(&clip, None);
+        if cands.is_empty() {
+            return;
+        }
+        if cands.len() == 1 && cands[0].kind == ParsedLinkKind::Magnet {
+            self.open_add_torrent_modal(Some(cands[0].url.clone()));
+        } else {
+            self.open_link_grabber_modal(Some(clip));
+        }
+    }
+
+    pub fn submit_link_grabber_downloads(&mut self) {
+        let dest_dir = {
+            let trimmed = self.dl_ui.link_modal.dest_dir.trim();
+            if trimmed.is_empty() {
+                default_downloads_folder()
+            } else {
+                PathBuf::from(expand_windows_env_path(trimmed))
+            }
+        };
+        let chunks = self.dl_ui.link_modal.chunks_per_file;
+        self.prefs.dl_http_chunks = chunks;
+        self.prefs.save();
+
+        let limit_kib = self
+            .dl_ui
+            .link_modal
+            .limit_kib_input
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(0);
+        let post_action = self.dl_ui.link_modal.post_action;
+        let selected: Vec<_> = self
+            .dl_ui
+            .link_modal
+            .candidates
+            .iter()
+            .filter(|c| c.selected)
+            .cloned()
+            .collect();
+        if selected.is_empty() {
+            return;
+        }
+
+        let single_sha = (selected.len() == 1)
+            .then(|| self.dl_ui.link_modal.expected_sha256.trim().to_owned())
+            .filter(|s| !s.is_empty());
+
+        let mut last_id = None;
+        let mut first_magnet: Option<String> = None;
+
+        for cand in &selected {
+            match cand.kind {
+                ParsedLinkKind::DirectHttp => {
+                    let id = enqueue_http_from_candidate(
+                        self,
+                        cand,
+                        dest_dir.clone(),
+                        chunks,
+                        limit_kib,
+                        single_sha.clone(),
+                        post_action,
+                    );
+                    last_id = Some(id);
+                }
+                ParsedLinkKind::Magnet => {
+                    if first_magnet.is_none() {
+                        first_magnet = Some(cand.url.clone());
+                    } else if let Ok(mag) = MagnetUri::parse(&cand.url) {
+                        let vpn = self.dl.current_vpn_status();
+                        let opts = TorrentLaunchOptions {
+                            source: TorrentSource::Magnet(mag),
+                            save_dir: dest_dir.clone(),
+                            sequential: false,
+                            initial_priorities: None,
+                            seed_ratio_limit: Some(1.0),
+                            start_paused: false,
+                            wait_for_vpn: !vpn.is_protected(),
+                            dht_enabled: self.prefs.dl_dht,
+                            pex_enabled: self.prefs.dl_pex,
+                            lsd_enabled: self.prefs.dl_lsd,
+                            preserve_motw: self.prefs.preserve_motw,
+                            initial_peers: Vec::new(),
+                        };
+                        let id = self.dl.enqueue_torrent(opts, limit_kib, 0, post_action);
+                        last_id = Some(id);
+                    }
+                }
+                ParsedLinkKind::TorrentUrl => {
+                    self.dl_ui.torrent_modal.remote_torrent_rx =
+                        Some(self.dl.spawn_fetch_remote_torrent(cand.url.clone()));
+                }
+            }
+        }
+
+        if let Some(id) = last_id {
+            self.dl_ui.focused_id = Some(id);
+        }
+        self.dl_ui.link_modal.open = false;
+        self.dl_ui.link_modal.raw_text.clear();
+        self.dl_ui.link_modal.candidates.clear();
+        self.dl_ui.link_modal.expected_sha256.clear();
+
+        if let Some(mag_url) = first_magnet {
+            self.open_add_torrent_modal(Some(mag_url));
+        }
+    }
+
+    pub fn submit_add_torrent_modal(&mut self) {
+        let save_dir = {
+            let t = self.dl_ui.torrent_modal.save_dir.trim();
+            if t.is_empty() {
+                default_downloads_folder()
+            } else {
+                PathBuf::from(expand_windows_env_path(t))
+            }
+        };
+
+        let (source, init_prios) = if let Some(ref meta) = self.dl_ui.torrent_modal.loaded_metainfo {
+            (
+                TorrentSource::Metainfo(Box::new(meta.clone())),
+                Some(self.dl_ui.torrent_modal.file_priorities.clone()),
+            )
+        } else if let Some(ref mag) = self.dl_ui.torrent_modal.parsed_magnet {
+            (TorrentSource::Magnet(mag.clone()), None)
+        } else {
+            self.dl_ui.torrent_modal.error =
+                Some("Select a valid .torrent file or paste a magnet:? link.".into());
+            return;
+        };
+
+        let title = source.initial_name();
+        let down_kib = self
+            .dl_ui
+            .torrent_modal
+            .down_limit_kib
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(0);
+        let up_kib = self
+            .dl_ui
+            .torrent_modal
+            .up_limit_kib
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(0);
+        let post_action = self.dl_ui.torrent_modal.post_action;
+
+        let opts = TorrentLaunchOptions {
+            source,
+            save_dir,
+            sequential: self.dl_ui.torrent_modal.sequential,
+            initial_priorities: init_prios,
+            seed_ratio_limit: self.dl_ui.torrent_modal.selected_seed_ratio(),
+            start_paused: self.dl_ui.torrent_modal.start_paused,
+            wait_for_vpn: false,
+            dht_enabled: self.prefs.dl_dht,
+            pex_enabled: self.prefs.dl_pex,
+            lsd_enabled: self.prefs.dl_lsd,
+            preserve_motw: self.prefs.preserve_motw,
+            initial_peers: Vec::new(),
+        };
+
+        let vpn = self.dl.refresh_vpn_now();
+        if !opts.start_paused && !vpn.is_protected() {
+            self.dl_ui.vpn_advisory = Some(PendingVpnTorrentLaunch {
+                title,
+                action: PendingVpnAction::LaunchNew {
+                    opts: Box::new(opts),
+                    down_kib,
+                    up_kib,
+                    post_action,
+                },
+                enable_killswitch: self.prefs.dl_vpn_killswitch,
+            });
+            return;
+        }
+
+        let id = self.dl.enqueue_torrent(opts, down_kib, up_kib, post_action);
+        self.dl_ui.focused_id = Some(id);
+        self.dl_ui.torrent_modal.open = false;
+        self.dl_ui.torrent_modal.magnet_or_path_input.clear();
+        self.dl_ui.torrent_modal.loaded_metainfo = None;
+        self.dl_ui.torrent_modal.parsed_magnet = None;
+    }
+
+    pub fn open_completed_download_in_explorer(&mut self, output_path: PathBuf) {
+        self.downloads_view_active = false;
+        let is_sec = self.prefs.dual_pane && self.secondary_focused;
+        if output_path.is_dir() {
+            self.active_pane_mut().navigate_local(output_path, true);
+            self.sync_inspector();
+        } else if ArchiveFormat::from_path(&output_path).is_some() {
+            self.try_enter_archive(output_path, None, is_sec);
+        } else if is_veracrypt_extension(&output_path) {
+            self.open_vc_manager(VcModalTab::Mount, Some(output_path), is_sec);
+        } else if let Some(parent) = output_path.parent() {
+            let fname = output_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned());
+            let pane = self.active_pane_mut();
+            pane.navigate_local(parent.to_path_buf(), true);
+            pane.focused = fname;
+            self.sync_inspector();
+        }
     }
 }
 

@@ -2,6 +2,23 @@
 
 All notable changes to **ZipCat** will be documented in this file.
 
+## [1.5.0]
+
+### Added
+- **Complete "Downloads" Section (`Ctrl+J`, Command Ribbon & Left Sidebar)**:
+  - **Multi-Threaded Segmented Web Downloader & Smart Link Parser (`crates/zipcat-dl`)**:
+    - Parse single URLs, clipboard batches, Markdown, or scraped HTML webpages with parallel pre-flight `HEAD` / `Range: bytes=0-0` probes resolving `Content-Disposition` filenames, file sizes, and `Accept-Ranges` capability, with instant category filters (`Archives`, `ISO / Vaults`, `Installers`, `Media`, `Torrents`).
+    - Downloads large files across **`8` concurrent HTTP/HTTPS byte-range chunks by default** (`1..=32`) with **Dynamic Tail Work-Stealing** (idle workers bisect slow active segments `>= 2 MiB`), live segmented Chunk Map visualization, `.zcpart` pause/resume (with zero permanent history), optional SHA-256 verification, Mark-of-the-Web tagging, and one-click `Open in ZipCat Explorer` or `Auto-Extract Archive`.
+  - **Pure-Rust qBittorrent-Class BitTorrent Client**:
+    - Full `.torrent` and `magnet:?` support including live **BEP-9 (`ut_metadata`)** magnet metadata resolution, per-file selective download & priority controls (`Skip`, `Normal`, `High`, `Maximum`), Rarest-First & Sequential piece order, Endgame mode, SHA-1 piece verification, BEP-19 WebSeeds, and configurable Share Ratio caps.
+    - **One-Click `magnet:` & `.torrent` OS Registration + Single-Instance Named Pipe Handoff**: Register per-user `HKCU\Software\Classes\magnet` & `.torrent` handlers without UAC prompts; browser magnet clicks forward directly into an already-open ZipCat window.
+    - **Speed Throttling, Mainline DHT & Port Control**: Hierarchical global & per-task Download and Upload token-bucket speed limiters (`KiB/s`), live **BEP-5 Mainline Kademlia UDP DHT** (with live node count & instant toggle), PEX (BEP-11), LSD (BEP-14), configurable TCP/UDP listen port (`51413` default + `Randomize`), and pure-Rust **UPnP IGD** automatic router port forwarding.
+    - **5-Tab Bottom Inspector**: `General & Chunk/Piece Map`, `Files`, `Trackers`, `Peers` (with decoded client names), and `60s Dual-Line Speed Graph`.
+  - **Zero-Telemetry Win32 VPN Connection Detector, Pre-Torrent Advisory & Kill-Switch (`crates/zipcat-sys/src/vpn.rs`)**:
+    - Inspects Windows network adapters and default IPv4/IPv6 routes locally in `< 0.5 ms` (`GetAdaptersAddresses` + `GetBestInterfaceEx`) with zero external IP pings—distinguishing **Full-Tunnel VPN (`Protected`)**, **Split-Tunnel / Global IPv6 Leak**, and **Unprotected Direct ISP** connections while ignoring local `WSL`/`Hyper-V`/`VMware`/`VirtualBox` virtual switches.
+    - Alerts and advises the user whenever adding or resuming a torrent without active full-tunnel VPN protection (defaulting to **`Queue & Wait for VPN`** auto-start), plus optional **VPN Kill-Switch** and **Strict VPN Adapter Socket Binding**.
+  - **`zc dl` CLI Commands**: `zc dl get`, `zc dl parse [--scrape]`, `zc dl torrent [--require-vpn]`, `zc dl vpn`, and `zc dl magnet register|unregister|status`.
+
 ## [1.4.3]
 
 ### Added

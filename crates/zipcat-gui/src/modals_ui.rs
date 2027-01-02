@@ -26,6 +26,10 @@ pub fn render_modals_and_toast(ctx: &egui::Context, app: &mut ZipCatApp, p: &Pal
         render_toast(ctx, app, p);
         return;
     }
+    if crate::downloads_ui::render_top_priority_downloads_modal(ctx, app, p) {
+        render_toast(ctx, app, p);
+        return;
+    }
     if app.unlock_modal.is_some() {
         render_unlock_modal(ctx, app, p);
     } else if app.vc_modal.open {
@@ -971,6 +975,36 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
             });
             if toggle_shell {
                 app.toggle_shell_extension(desired_shell);
+            }
+            ui.separator();
+
+            // Row 5b: Magnet Links & .torrent Association
+            let mut desired_magnet = app.dl_ui.magnet_registered;
+            let mut toggle_magnet = false;
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Magnet Links & .torrent Handler")
+                            .size(13.0)
+                            .strong()
+                            .color(p.text_primary),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Open magnet:? links and .torrent files directly in ZipCat Downloads.",
+                        )
+                        .size(11.5)
+                        .color(p.text_weak),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::toggle_switch(ui, &mut desired_magnet, p).changed() {
+                        toggle_magnet = true;
+                    }
+                });
+            });
+            if toggle_magnet {
+                app.toggle_magnet_handler(desired_magnet);
             }
             ui.separator();
 

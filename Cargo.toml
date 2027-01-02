@@ -5,13 +5,14 @@ members = [
     "crates/zipcat-sys",
     "crates/zipcat-net",
     "crates/zipcat-vc",
+    "crates/zipcat-dl",
     "crates/zipcat-cli",
     "crates/zipcat-gui",
     "crates/zipcat-shell",
 ]
 
 [workspace.package]
-version = "1.4.3"
+version = "1.5.0"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -23,6 +24,7 @@ zipcat-core = { path = "crates/zipcat-core" }
 zipcat-sys = { path = "crates/zipcat-sys" }
 zipcat-net = { path = "crates/zipcat-net" }
 zipcat-vc = { path = "crates/zipcat-vc" }
+zipcat-dl = { path = "crates/zipcat-dl" }
 
 aes = "0.8"
 aes-gcm = { version = "0.10", features = ["zeroize"] }
@@ -65,16 +67,19 @@ russh = { version = "0.67", default-features = false, features = [
 ] }
 russh-sftp = "4.0"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serpent = "0.5"
 sevenz-rust2 = { version = "0.30", features = ["aes256", "compress"] }
+sha1 = "0.10"
 sha2 = "0.10"
 streebog = "0.10"
 suppaftp = { version = "13.1", default-features = false, features = ["tokio-rustls-ring", "deprecated"] }
 tar = "0.4"
 thiserror = "2.0"
 tokio = { version = "1.44", features = ["rt-multi-thread", "net", "sync", "time", "fs", "io-util", "macros"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 twofish = "0.7"
 ureq = "3"
 webpki-roots = "0.26"
@@ -105,6 +110,9 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.pbkdf2]
+opt-level = 2
+
+[profile.dev.package.sha1]
 opt-level = 2
 
 [profile.dev.package.sha2]

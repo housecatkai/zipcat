@@ -16,6 +16,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 zipcat-core.workspace = true
+zipcat-dl.workspace = true
 zipcat-net.workspace = true
 zipcat-sys.workspace = true
 zipcat-vc.workspace = true

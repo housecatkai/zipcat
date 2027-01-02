@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod chrome;
+mod downloads_ui;
 mod inspector_ui;
 mod logo;
 mod modals_ui;
@@ -20,7 +21,7 @@ use raw_window_handle::RawWindowHandle;
 use zipcat_core::ArchiveFormat;
 use zipcat_net::TransferRequest;
 
-use crate::state::{PaneLocation, ZipCatApp, parse_launch_args};
+use crate::state::{LaunchRequest, PaneLocation, ZipCatApp, parse_launch_args};
 
 const DEFAULT_WINDOW_SIZE: egui::Vec2 = egui::vec2(1240.0, 760.0);
 const MIN_WINDOW_SIZE: egui::Vec2 = egui::vec2(840.0, 520.0);
@@ -106,6 +107,14 @@ fn try_install_hwnd_subclass(handle_src: &impl raw_window_handle::HasWindowHandl
 fn main() -> eframe::Result {
     install_panic_diagnostic_hook();
     let launch = parse_launch_args();
+
+    // If invoked by a browser `magnet:` click or `.torrent` association while ZipCat is already open,
+    // forward the URI/path over our per-user Named Pipe and exit immediately.
+    if let LaunchRequest::DownloadTarget(ref payload) = launch
+        && zipcat_sys::try_forward_to_running_instance(payload)
+    {
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         persistence_path: persistence_path(),
@@ -192,12 +201,26 @@ impl eframe::App for ZipCatApp {
             || self.vault_modal.open
             || self.remote_mkdir_modal.is_some()
             || self.vc_modal.open
-            || self.vc_mkdir_modal.is_some();
+            || self.vc_mkdir_modal.is_some()
+            || self.dl_ui.any_modal_open();
 
         // Query `egui_wants_keyboard_input()` OUTSIDE `ctx.input_mut(...)`.
         let wants_kb = ctx.egui_wants_keyboard_input();
 
         if !modal_open {
+            // Global `Ctrl+J` toggles the Downloads & BitTorrent workspace section
+            let mut toggle_downloads = false;
+            ctx.input_mut(|i| {
+                if i.consume_key(egui::Modifiers::COMMAND, egui::Key::J) {
+                    toggle_downloads = true;
+                }
+            });
+            if toggle_downloads {
+                self.downloads_view_active = !self.downloads_view_active;
+            }
+        }
+
+        if !modal_open && !self.downloads_view_active {
             // Windows File Explorer address bar shortcuts (`Ctrl+L`, `Alt+D`, `F4`)
             let mut focus_addr = false;
             ctx.input_mut(|i| {
@@ -213,7 +236,7 @@ impl eframe::App for ZipCatApp {
             }
         }
 
-        if !modal_open && !wants_kb {
+        if !modal_open && !wants_kb && !self.downloads_view_active {
             let mut nav_up = false;
             let mut refresh = false;
             let mut dual_move = false;
@@ -313,7 +336,14 @@ impl eframe::App for ZipCatApp {
             })
         };
         if !dropped.is_empty() {
-            if let PaneLocation::Remote {
+            if dropped.len() == 1
+                && dropped[0]
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("torrent"))
+            {
+                self.handle_incoming_download_arg(dropped[0].display().to_string());
+            } else if let PaneLocation::Remote {
                 session_id,
                 remote_dir,
                 ..
@@ -382,8 +412,12 @@ impl eframe::App for ZipCatApp {
         chrome::render_statusbar(ui, self, &palette);
         transfer_ui::render_transfer_drawer(ui, self, &palette);
         chrome::render_sidebar(ui, self, &palette);
-        inspector_ui::render_inspector(ui, &ctx, self, &palette);
-        pane_ui::render_workspace(ui, self, &palette);
+        if self.downloads_view_active {
+            downloads_ui::render_downloads_workspace(ui, self, &palette);
+        } else {
+            inspector_ui::render_inspector(ui, &ctx, self, &palette);
+            pane_ui::render_workspace(ui, self, &palette);
+        }
         modals_ui::render_modals_and_toast(&ctx, self, &palette);
         chrome::window_border_and_resize(&ctx, &palette);
 

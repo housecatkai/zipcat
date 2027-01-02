@@ -7,10 +7,21 @@
 use std::path::Path;
 
 pub mod drag_out;
+pub mod magnet_ipc;
+pub mod vpn;
 pub mod winfsp_dyn;
 pub use drag_out::{
     DragOutcome, OutboundDragSource, VirtualDragItem, cleanup_stale_drag_temp_dirs,
     create_ephemeral_drag_dir, is_primary_mouse_down, start_outbound_drag,
+};
+pub use magnet_ipc::{
+    is_download_ipc_argument, is_magnet_handler_registered, register_magnet_handler,
+    single_instance_pipe_name, spawn_ipc_listener, try_forward_to_running_instance,
+    unregister_magnet_handler,
+};
+pub use vpn::{
+    NetworkInterfaceInfo, VpnProtectionState, VpnStatusReport, classify_is_vpn_adapter,
+    detect_vpn_status, evaluate_vpn_routing, list_network_interfaces,
 };
 pub use winfsp_dyn::{
     MountedWinFspDrive, PartitionCandidate, VfsErr, VfsStat, VirtualDriveCallbacks,
@@ -646,7 +657,7 @@ pub fn unregister_shell_extension() -> std::io::Result<()> {
 }
 
 #[cfg(windows)]
-fn wide_null(s: &str) -> Vec<u16> {
+pub(crate) fn wide_null(s: &str) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     std::ffi::OsStr::new(s)
         .encode_wide()
@@ -682,7 +693,7 @@ pub(crate) fn query_reg_sz_any(
 }
 
 #[cfg(windows)]
-fn read_reg_sz(
+pub(crate) fn read_reg_sz(
     root: windows_sys::Win32::System::Registry::HKEY,
     subkey: &str,
     value_name: Option<&str>,
@@ -745,7 +756,7 @@ fn read_reg_sz(
 }
 
 #[cfg(windows)]
-fn set_reg_sz(
+pub(crate) fn set_reg_sz(
     root: windows_sys::Win32::System::Registry::HKEY,
     subkey: &str,
     value_name: Option<&str>,
@@ -789,7 +800,7 @@ fn set_reg_sz(
 }
 
 #[cfg(windows)]
-fn notify_shell_assoc_changed() {
+pub(crate) fn notify_shell_assoc_changed() {
     use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
     // SAFETY: Passing null item pointers with `SHCNF_IDLIST` is the documented Win32 call for `SHCNE_ASSOCCHANGED`.
     unsafe {

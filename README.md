@@ -5,12 +5,12 @@
 <h1 align="center">ZipCat</h1>
 
 <p align="center">
-  <strong>Fast, lightweight, multi-threaded Windows archive, encrypted container &amp; SFTP/FTPS manager written entirely in Rust.</strong><br>
-  <em>Archiving, extraction, the ZipCat Encryption System, and AES-256 content + filename encryption — with a modern Obsidian &amp; Orange UI.</em>
+  <strong>Fast, lightweight, multi-threaded Windows archive, encrypted container, chunked web &amp; BitTorrent downloader, and SFTP/FTPS manager written entirely in Rust.</strong><br>
+  <em>Archiving, extraction, the ZipCat Encryption System, multi-chunk &amp; torrent downloads with VPN Guard, and AES-256 content + filename encryption — with a modern Obsidian &amp; Orange UI.</em>
 </p>
 
 <p align="center">
-  <a href="https://github.com/housecatkai/zipcat/releases/latest"><strong>Download Latest Release (v1.4.3)</strong></a>
+  <a href="https://github.com/housecatkai/zipcat/releases/latest"><strong>Download Latest Release (v1.5.0)</strong></a>
 </p>
 
 ---
@@ -22,6 +22,10 @@
 - **Multi-Threaded Engine**: Powered by `rayon` and parallel codecs so compression, extraction, and verification saturate modern CPUs without freezing the UI.
 - **Content & Filename Encryption**: AES-256 encryption with **7z encrypted headers** (hiding filenames and folder structure without the passphrase), WinZip AES-256 for `.zip`, zeroized secret buffers, and automatic **ZipSlip** path-traversal protection.
 - **ZipCat Encryption System (Encrypted Containers & Drives)**: Create, mount, re-key, and browse `.hc` / `.tc` encrypted containers and raw partitions across **all 15 XTS single & cascaded cipher suites** (`AES`, `Serpent`, `Twofish`, `Camellia`, `Kuznyechik` + 2/3-way cascades) and **all 6 KDFs** (`Argon2id` + 5 `PBKDF2-HMAC` PRFs), with keyfiles, custom PIM, plausible-deniability **Hidden Volumes** + write guards, pure-Rust `exFAT` / `FAT32` / `NTFS`, **Zero-Driver In-App Vault Mode**, and real **Windows Drive Letters (`D:`–`Z:`)** via dynamically loaded WinFsp (`Ctrl+Shift+D` Emergency Dismount All).
+- **Multi-Threaded Chunked Web Downloader, Pure-Rust BitTorrent Client & VPN Guard (`Ctrl+J`)**:
+  - **8-Thread Default (`1..=32`) Work-Stealing HTTP/HTTPS Downloader & Smart Link Parser**: Parse direct links, clipboard batches, or scraped HTML webpages; dynamically split slow tail chunks (`>= 2 MiB`) across idle range workers; visualize live chunk cursors; pause/resume `.zcpart` downloads; verify SHA-256; and auto-open or extract archives on completion.
+  - **Pure-Rust qBittorrent-Class BitTorrent Engine**: `.torrent` and `magnet:?` support (BEP-9 `ut_metadata` live magnet resolution), one-click OS `magnet:` & `.torrent` registration with single-instance IPC handoff, global & per-torrent Download/Upload `KiB/s` speed throttling, BEP-5 Mainline Kademlia DHT, PEX (BEP-11), LSD (BEP-14), configurable TCP/UDP port control + UPnP IGD port forwarding, per-file priority/skip, sequential mode, and a 5-tab bottom inspector (`General`, `Files`, `Trackers`, `Peers`, `60s Speed Graph`).
+  - **Zero-Telemetry Win32 VPN Detector & Kill-Switch**: Instant `< 0.5 ms` Windows routing-table & adapter analysis (`GetAdaptersAddresses` + `GetBestInterfaceEx`) detecting full-tunnel VPNs vs. split-tunnel/IPv6 leaks or exposed direct ISP routes—advising users before starting torrents, queuing downloads to auto-start on VPN connect, and optionally binding BitTorrent sockets strictly to a VPN interface.
 - **Obsidian & Orange UI**: Dark (default), True-Black OLED, and Light themes with native Windows `Segoe UI` typography, resizable dynamically adapting columns, collapsed-by-default rail, and zero accessed-file history logging.
 - **FTP / FTPS / SFTP / SSH Network & Dual-Pane Same-Server Mode**: Browse remote servers directly inside Dual-Pane Explorer via a **Windows File Explorer-style working address bar** (`sftp://`, `ssh://`, `ftps://`, `ftp://`, `%APPDATA%`, `C:\...`), mount the same server in both panes for **instant server-side Copy & Move** (zero local download/upload), and stream `Archive ↔ Remote` directly in RAM with clear warning icons on unencrypted `ftp://` connections.
 - **Encrypted Credentials Vault & Real-Time Multi-Threaded Transfer Manager**: Saved credentials encrypted via **Windows DPAPI (default)** or opt-in **Argon2id + AES-256-GCM Master Passphrase** (with strict zero-history privacy), plus a real-time **4-thread default (`1..=8`)** Download/Upload Manager showing per-worker lanes, throughput sparkline, segmented SFTP downloads, and `.zcpart` pause/resume.
@@ -70,6 +74,13 @@ zc vc put vault.hc .\sensitive-docs --password "secret"
 zc vc ls vault.hc --password "secret"
 zc vc mount vault.hc --drive Z --password "secret"
 
+# Multi-threaded chunked web downloader, BitTorrent client & VPN status
+zc dl vpn
+zc dl get https://example.com/release.7z -c 8 --limit-kib 10240
+zc dl parse https://example.com/downloads --scrape
+zc dl torrent "magnet:?xt=urn:btih:..." --port 51413 --down-kib 20480 --up-kib 2048 --require-vpn
+zc dl magnet register
+
 # Check for and install updates
 zc update
 ```
@@ -82,6 +93,7 @@ zc update
 |---|---|---|
 | `zipcat-core` | Library | Unified archive VFS, format codecs, multi-threaded engine, AES-256 encryption, ZipSlip guard, and hashing |
 | `zipcat-vc` | Library | Pure-Rust ZipCat Encryption System XTS-128 engine (15 cipher suites, Argon2id + 5 PBKDF2 PRFs, keyfiles, PIM, hidden volumes, `.hc`/`.tc` format, FAT32/exFAT/NTFS) |
+| `zipcat-dl` | Library | Pure-Rust multi-threaded work-stealing chunked HTTP/HTTPS downloader, batch link parser, BitTorrent + Mainline DHT + UPnP engine, and VPN Guard |
 | `zipcat-net` | Library | Pure-Rust SFTP/SSH2 & FTP/FTPS drivers, DPAPI + Argon2id/AES-256-GCM Vault, server-side copy/move, and multi-threaded transfer engine |
 | `zipcat-sys` | Library | Audited Windows integration (DPAPI `CryptProtectData`, OpenSSH Agent pipe, Mark-of-the-Web `Zone.Identifier`, shell helpers) |
 | `zipcat-gui` | `zipcat.exe` | Native Rust desktop GUI (`eframe` / `egui` on `glow`) |
