@@ -8,6 +8,7 @@ use std::path::Path;
 
 pub mod drag_out;
 pub mod magnet_ipc;
+pub mod tray;
 pub mod vpn;
 pub mod winfsp_dyn;
 pub use drag_out::{
@@ -18,6 +19,9 @@ pub use magnet_ipc::{
     is_download_ipc_argument, is_magnet_handler_registered, register_magnet_handler,
     single_instance_pipe_name, spawn_ipc_listener, try_forward_to_running_instance,
     unregister_magnet_handler,
+};
+pub use tray::{
+    SystemTrayController, TrayEvent, hide_window_to_tray, restore_window_from_tray,
 };
 pub use vpn::{
     NetworkInterfaceInfo, VpnProtectionState, VpnStatusReport, classify_is_vpn_adapter,

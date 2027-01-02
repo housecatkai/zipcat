@@ -18,11 +18,11 @@ pub const EXT_LOCAL_UT_METADATA: u8 = 1;
 pub const EXT_LOCAL_UT_PEX: u8 = 2;
 const MAX_WIRE_FRAME: usize = 2 * 1024 * 1024;
 
-/// Generate a fresh 20-byte Azureus-style ZipCat peer ID (`-ZC1500-<12 random alphanumeric>`).
+/// Generate a fresh 20-byte Azureus-style ZipCat peer ID (`-ZC2000-<12 random alphanumeric>`).
 pub fn generate_peer_id() -> [u8; 20] {
     const CHARS: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
     let mut id = [0u8; 20];
-    id[..8].copy_from_slice(b"-ZC1500-");
+    id[..8].copy_from_slice(b"-ZC2000-");
     let mut rng = rand::thread_rng();
     for slot in &mut id[8..] {
         *slot = CHARS[rng.gen_range(0..CHARS.len())];

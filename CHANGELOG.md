@@ -2,6 +2,22 @@
 
 All notable changes to **ZipCat** will be documented in this file.
 
+## [2.0.0]
+
+### Added
+- **System Tray Icon & Background Download Persistence (`crates/zipcat-sys/src/tray.rs`)**:
+  - Native Win32 `Shell_NotifyIconW` System Tray integration (**enabled by default**, with a toggle switch under **Settings → Keep ZipCat Running in System Tray** to turn persistence off anytime).
+  - Closing the ZipCat window hides it cleanly to the System Tray so multi-chunk web downloads, BitTorrent swarms, seeding, and remote transfers continue running uninterrupted in the background, displaying live download/upload speeds in the tray tooltip and offering a native right-click menu (**Open ZipCat**, **Open Downloads & Torrents**, **Resume All Downloads**, **Pause All Downloads**, **Dismount Encrypted Vaults**, and **Quit ZipCat**).
+  - Single-instance Named Pipe wakeup restores the running tray instance immediately whenever ZipCat is launched again or invoked via an archive, `.torrent`, or `magnet:` link.
+- **Remote qBittorrent Server Control Mode (`crates/zipcat-dl/src/qbittorrent.rs`)**:
+  - Pure-Rust qBittorrent WebUI API v2 client compatible with both **qBittorrent 4.x and 5.x+** over HTTP and HTTPS (`rustls`, including optional self-signed LAN/NAS certificate support and Windows-DPAPI-encrypted saved server credentials in `qbt_remote.zc`).
+  - Added a prominent **Engine Mode Header & Switcher** at the top of the **Downloads** section clearly distinguishing **`Local Built-In Client`** (`LOCAL ENGINE · Running on This PC`) from **`Remote qBittorrent Server`** (`REMOTE SERVER · qBittorrent vX.Y @ host:port`).
+  - Remotely trigger magnet links, URLs, and binary `.torrent` file uploads; pause/resume/delete torrents; throttle global and per-torrent Download/Upload speeds; set per-file priorities, sequential mode, trackers, and server network preferences; and inspect remote torrents across all 5 bottom inspector tabs (`General & Pieces`, `Files`, `Trackers`, `Peers`, and `60s Speed Graph`), plus `zc dl qbt` CLI support.
+
+### Changed
+- **Cleaned Up Downloads Control Bar & Moved Magnet Link Handler to Settings**:
+  - Moved the **Default Magnet Link & `.torrent` Handler** configuration into **Settings** (alongside Default Archive Handler and Windows Explorer Context Menu) and separated the Engine Mode header from the left-aligned action/speed toolbar so buttons and status pills never overlap at any window width or DPI scale.
+
 ## [1.5.0]
 
 ### Added

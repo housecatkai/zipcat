@@ -25,6 +25,9 @@ use crate::link_parser::{
 };
 use crate::metainfo::{FilePriority, InfoHash, TorrentMetainfo};
 use crate::port_control::{DEFAULT_BT_LISTEN_PORT, PortController, PortListenStatus};
+use crate::qbittorrent::{
+    DownloaderMode, QbtAddTorrentPayload, QbtConnectionState, QbtRemoteController, QbtServerConfig,
+};
 use crate::swarm::{
     PeerSnapshot, PieceVisualState, TorrentFileSnapshot, TorrentLaunchOptions, TorrentPhase,
     TorrentSession, TorrentSource,
@@ -156,6 +159,8 @@ pub struct DownloadInspectorDetail {
 /// Global manager snapshot rendered at 60fps by `downloads_ui.rs` and `chrome.rs`.
 #[derive(Debug, Clone)]
 pub struct ManagerSnapshot {
+    pub mode: DownloaderMode,
+    pub remote_conn: QbtConnectionState,
     pub global_down_bps: u64,
     pub global_up_bps: u64,
     pub global_down_history: Vec<u64>,
@@ -266,6 +271,7 @@ pub struct DownloadManager {
     vpn_report: Arc<Mutex<VpnStatusReport>>,
     tasks: Arc<Mutex<Vec<TaskBackend>>>,
     completed_events: Arc<Mutex<Vec<CompletedActionEvent>>>,
+    pub qbt: Arc<QbtRemoteController>,
 }
 
 impl Default for DownloadManager {
@@ -409,6 +415,8 @@ impl DownloadManager {
             });
         }
 
+        let qbt = QbtRemoteController::spawn(&rt);
+
         Self {
             rt,
             next_id: AtomicU64::new(1),
@@ -425,7 +433,59 @@ impl DownloadManager {
             vpn_report,
             tasks,
             completed_events,
+            qbt,
         }
+    }
+
+    pub fn mode(&self) -> DownloaderMode {
+        if self.qbt.is_remote_mode() {
+            DownloaderMode::RemoteQbittorrent
+        } else {
+            DownloaderMode::LocalEngine
+        }
+    }
+
+    pub fn set_mode(&self, mode: DownloaderMode) {
+        self.qbt.set_remote_mode(mode.is_remote());
+    }
+
+    pub fn connect_remote_qbittorrent(&self, cfg: QbtServerConfig) {
+        self.qbt.connect(cfg);
+    }
+
+    pub fn disconnect_remote_qbittorrent(&self, forget_saved: bool) {
+        self.qbt.disconnect(forget_saved);
+    }
+
+    pub fn add_remote_qbittorrent(&self, payload: QbtAddTorrentPayload) {
+        self.qbt.add_remote_torrent(payload);
+    }
+
+    /// Lightweight summary of local engine background activity `(active_downloads, seeding, down_bps, up_bps)`
+    /// for updating the Windows System Tray tooltip even while viewing Remote qBittorrent mode.
+    pub fn local_background_summary(&self) -> (usize, usize, u64, u64) {
+        let down_bps = self.global_down_meter.current_bps();
+        let up_bps = self.global_up_meter.current_bps();
+        let g = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        let mut active = 0usize;
+        let mut seeding = 0usize;
+        for t in g.iter() {
+            match t {
+                TaskBackend::WebHttp(w) => {
+                    if *w.phase.lock().unwrap_or_else(|e| e.into_inner()) == WebPhase::Running {
+                        active += 1;
+                    }
+                }
+                TaskBackend::Torrent(tr) => match tr.session.phase() {
+                    TorrentPhase::Downloading
+                    | TorrentPhase::ResolvingMetadata
+                    | TorrentPhase::CheckingFiles => active += 1,
+                    TorrentPhase::Seeding => seeding += 1,
+                    _ => {}
+                },
+            }
+        }
+        (active, seeding, down_bps, up_bps)
     }
 
     pub fn refresh_vpn_now(&self) -> VpnStatusReport {
@@ -455,14 +515,26 @@ impl DownloadManager {
     }
 
     pub fn set_global_down_limit_kib(&self, kib: u64) {
-        self.global_down_limiter.set_limit_kib(kib);
+        if self.qbt.is_remote_mode() {
+            self.qbt.set_global_down_limit_kib(kib);
+        } else {
+            self.global_down_limiter.set_limit_kib(kib);
+        }
     }
 
     pub fn set_global_up_limit_kib(&self, kib: u64) {
-        self.global_up_limiter.set_limit_kib(kib);
+        if self.qbt.is_remote_mode() {
+            self.qbt.set_global_up_limit_kib(kib);
+        } else {
+            self.global_up_limiter.set_limit_kib(kib);
+        }
     }
 
     pub fn set_task_limits_kib(&self, id: DownloadId, down_kib: u64, up_kib: u64) {
+        if is_remote_task_id(id) {
+            self.qbt.set_task_limits_kib(id, down_kib, up_kib);
+            return;
+        }
         let g = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         for t in g.iter() {
             match t {
@@ -714,6 +786,10 @@ impl DownloadManager {
     }
 
     pub fn pause_task(&self, id: DownloadId) {
+        if is_remote_task_id(id) {
+            self.qbt.pause_id(id);
+            return;
+        }
         let g = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         for t in g.iter() {
             match t {
@@ -729,6 +805,10 @@ impl DownloadManager {
     }
 
     pub fn resume_task(&self, id: DownloadId) {
+        if is_remote_task_id(id) {
+            self.qbt.resume_id(id);
+            return;
+        }
         let mut to_respawn_web: Option<Arc<WebDownloadRecord>> = None;
         {
             let g = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
@@ -754,6 +834,14 @@ impl DownloadManager {
     }
 
     pub fn pause_all(&self) {
+        if self.qbt.is_remote_mode() {
+            self.qbt.pause_all();
+            return;
+        }
+        self.pause_all_local();
+    }
+
+    pub fn pause_all_local(&self) {
         let ids: Vec<DownloadId> = self
             .tasks
             .lock()
@@ -770,6 +858,14 @@ impl DownloadManager {
     }
 
     pub fn resume_all(&self) {
+        if self.qbt.is_remote_mode() {
+            self.qbt.resume_all();
+            return;
+        }
+        self.resume_all_local();
+    }
+
+    pub fn resume_all_local(&self) {
         let ids: Vec<DownloadId> = self
             .tasks
             .lock()
@@ -786,6 +882,10 @@ impl DownloadManager {
     }
 
     pub fn remove_task(&self, id: DownloadId, delete_files: bool) {
+        if is_remote_task_id(id) {
+            self.qbt.remove_id(id, delete_files);
+            return;
+        }
         let mut g = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(pos) = g.iter().position(|t| match t {
             TaskBackend::WebHttp(w) => w.id == id,
@@ -813,6 +913,10 @@ impl DownloadManager {
     }
 
     pub fn clear_completed(&self) {
+        if self.qbt.is_remote_mode() {
+            self.qbt.clear_completed();
+            return;
+        }
         let mut g = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         g.retain(|t| match t {
             TaskBackend::WebHttp(w) => {
@@ -823,6 +927,10 @@ impl DownloadManager {
     }
 
     pub fn set_torrent_file_priority(&self, id: DownloadId, file_idx: usize, prio: FilePriority) {
+        if is_remote_task_id(id) {
+            self.qbt.set_file_priority_id(id, file_idx, prio);
+            return;
+        }
         let g = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         for t in g.iter() {
             if let TaskBackend::Torrent(tr) = t
@@ -834,6 +942,10 @@ impl DownloadManager {
     }
 
     pub fn set_torrent_sequential(&self, id: DownloadId, sequential: bool) {
+        if is_remote_task_id(id) {
+            self.qbt.set_sequential_id(id, sequential);
+            return;
+        }
         let g = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         for t in g.iter() {
             if let TaskBackend::Torrent(tr) = t
@@ -845,6 +957,10 @@ impl DownloadManager {
     }
 
     pub fn set_torrent_seed_ratio_limit(&self, id: DownloadId, ratio: Option<f64>) {
+        if is_remote_task_id(id) {
+            self.qbt.set_task_ratio_limit(id, ratio);
+            return;
+        }
         let g = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         for t in g.iter() {
             if let TaskBackend::Torrent(tr) = t
@@ -856,6 +972,10 @@ impl DownloadManager {
     }
 
     pub fn force_reannounce_torrent(&self, id: DownloadId) {
+        if is_remote_task_id(id) {
+            self.qbt.reannounce_id(id);
+            return;
+        }
         let g = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         for t in g.iter() {
             if let TaskBackend::Torrent(tr) = t
@@ -867,6 +987,10 @@ impl DownloadManager {
     }
 
     pub fn force_recheck_torrent(&self, id: DownloadId) {
+        if is_remote_task_id(id) {
+            self.qbt.recheck_id(id);
+            return;
+        }
         let g = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         for t in g.iter() {
             if let TaskBackend::Torrent(tr) = t
@@ -878,6 +1002,10 @@ impl DownloadManager {
     }
 
     pub fn add_torrent_tracker(&self, id: DownloadId, tracker_url: String) {
+        if is_remote_task_id(id) {
+            self.qbt.add_tracker_id(id, tracker_url);
+            return;
+        }
         let g = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         for t in g.iter() {
             if let TaskBackend::Torrent(tr) = t
@@ -899,6 +1027,10 @@ impl DownloadManager {
 
     /// Capture a full snapshot of global download/torrent status and all queued tasks.
     pub fn snapshot(&self) -> ManagerSnapshot {
+        if self.qbt.is_remote_mode() {
+            return self.qbt.snapshot_into(self.current_vpn_status());
+        }
+
         let (global_down_bps, global_down_history) = self.global_down_meter.snapshot();
         let (global_up_bps, global_up_history) = self.global_up_meter.snapshot();
 
@@ -926,6 +1058,8 @@ impl DownloadManager {
         }
 
         ManagerSnapshot {
+            mode: DownloaderMode::LocalEngine,
+            remote_conn: self.qbt.connection_state(),
             global_down_bps,
             global_up_bps,
             global_down_history,
@@ -954,6 +1088,9 @@ impl DownloadManager {
 
     /// Capture rich inspector details for a single selected `DownloadId`.
     pub fn inspector_detail(&self, id: DownloadId) -> Option<DownloadInspectorDetail> {
+        if self.qbt.is_remote_mode() || is_remote_task_id(id) {
+            return self.qbt.inspector_detail(id);
+        }
         let g = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         for t in g.iter() {
             match t {
@@ -1056,9 +1193,14 @@ impl DownloadManager {
 
 impl Drop for DownloadManager {
     fn drop(&mut self) {
+        self.qbt.shutdown();
         self.dht.shutdown();
         self.port_ctrl.shutdown();
     }
+}
+
+fn is_remote_task_id(id: DownloadId) -> bool {
+    (id & 0x8000_0000_0000_0000) != 0
 }
 
 fn resolve_bound_vpn_ip(vpn: &VpnStatusReport, adapter_name: Option<&str>) -> Option<IpAddr> {

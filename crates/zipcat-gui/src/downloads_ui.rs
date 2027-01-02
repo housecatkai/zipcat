@@ -17,10 +17,11 @@ use zipcat_core::ArchiveFormat;
 use zipcat_core::fs_nav::{default_start_dir, format_bytes};
 use zipcat_dl::{
     ChunkSegmentSnapshot, DEFAULT_BT_LISTEN_PORT, DEFAULT_HTTP_CHUNKS, DownloadId,
-    DownloadInspectorDetail, DownloadKind, DownloadRowSnapshot, DownloadStatus, FilePriority,
-    HttpDownloadConfig, LinkCategory, MAX_HTTP_CHUNKS, MagnetUri, ManagerSnapshot,
+    DownloadInspectorDetail, DownloadKind, DownloadRowSnapshot, DownloadStatus, DownloaderMode,
+    FilePriority, HttpDownloadConfig, LinkCategory, MAX_HTTP_CHUNKS, MagnetUri, ManagerSnapshot,
     ParsedLinkCandidate, ParsedLinkKind, PieceVisualState, PortListenStatus, PostDownloadAction,
-    TorrentLaunchOptions, TorrentMetainfo, parse_links_from_text,
+    QbtConnectionState, QbtServerConfig, TorrentLaunchOptions, TorrentMetainfo,
+    parse_links_from_text,
 };
 use zipcat_sys::VpnProtectionState;
 
@@ -113,6 +114,7 @@ pub struct DownloadsUiState {
     pub torrent_modal: AddTorrentModalState,
     pub vpn_advisory: Option<PendingVpnTorrentLaunch>,
     pub net_settings_modal: BtNetworkSettingsModalState,
+    pub qbt_modal: QbtServerModalState,
 }
 
 impl Default for DownloadsUiState {
@@ -132,6 +134,7 @@ impl Default for DownloadsUiState {
             torrent_modal: AddTorrentModalState::default(),
             vpn_advisory: None,
             net_settings_modal: BtNetworkSettingsModalState::default(),
+            qbt_modal: QbtServerModalState::default(),
         }
     }
 }
@@ -139,9 +142,62 @@ impl Default for DownloadsUiState {
 impl DownloadsUiState {
     pub fn any_modal_open(&self) -> bool {
         self.vpn_advisory.is_some()
+            || self.qbt_modal.open
             || self.link_modal.open
             || self.torrent_modal.open
             || self.net_settings_modal.open
+    }
+}
+
+pub struct QbtServerModalState {
+    pub open: bool,
+    pub base_url: String,
+    pub username: String,
+    pub password: String,
+    pub show_password: bool,
+    pub accept_invalid_certs: bool,
+    pub remember_credentials: bool,
+    pub error: Option<String>,
+}
+
+impl Default for QbtServerModalState {
+    fn default() -> Self {
+        let cfg = zipcat_dl::load_qbt_profile_dpapi().unwrap_or_default();
+        Self {
+            open: false,
+            base_url: cfg.base_url,
+            username: cfg.username,
+            password: cfg.password,
+            show_password: false,
+            accept_invalid_certs: cfg.accept_invalid_certs,
+            remember_credentials: cfg.remember_credentials,
+            error: None,
+        }
+    }
+}
+
+impl QbtServerModalState {
+    pub fn load_from(&mut self, cfg: &QbtServerConfig) {
+        self.base_url = cfg.base_url.clone();
+        self.username = cfg.username.clone();
+        self.password = cfg.password.clone();
+        self.accept_invalid_certs = cfg.accept_invalid_certs;
+        self.remember_credentials = cfg.remember_credentials;
+        self.error = None;
+    }
+
+    pub fn to_config(&self) -> Result<QbtServerConfig, String> {
+        let url = self.base_url.trim();
+        if url.is_empty() {
+            return Err("Enter your qBittorrent WebUI URL (e.g. http://192.168.1.50:8080).".into());
+        }
+        Ok(QbtServerConfig {
+            base_url: zipcat_dl::normalize_qbt_base_url(url),
+            username: self.username.trim().to_owned(),
+            password: self.password.clone(),
+            accept_invalid_certs: self.accept_invalid_certs,
+            remember_credentials: self.remember_credentials,
+        })
     }
 }
 
@@ -184,6 +240,7 @@ pub struct AddTorrentModalState {
     pub open: bool,
     pub magnet_or_path_input: String,
     pub loaded_metainfo: Option<TorrentMetainfo>,
+    pub raw_torrent_file: Option<(String, Vec<u8>)>,
     pub parsed_magnet: Option<MagnetUri>,
     pub file_priorities: Vec<FilePriority>,
     pub remote_torrent_rx: Option<Receiver<Result<TorrentMetainfo, String>>>,
@@ -203,6 +260,7 @@ impl Default for AddTorrentModalState {
             open: false,
             magnet_or_path_input: String::new(),
             loaded_metainfo: None,
+            raw_torrent_file: None,
             parsed_magnet: None,
             file_priorities: Vec::new(),
             remote_torrent_rx: None,
@@ -221,6 +279,10 @@ impl Default for AddTorrentModalState {
 impl AddTorrentModalState {
     pub fn load_torrent_file(&mut self, path: &std::path::Path) {
         self.magnet_or_path_input = path.display().to_string();
+        let fname = path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "upload.torrent".into());
         match std::fs::read(path) {
             Ok(bytes) => match TorrentMetainfo::parse_bytes(&bytes) {
                 Ok(meta) => {
@@ -236,6 +298,7 @@ impl AddTorrentModalState {
                             }
                         })
                         .collect();
+                    self.raw_torrent_file = Some((fname, bytes));
                     self.loaded_metainfo = Some(meta);
                     self.parsed_magnet = None;
                     self.error = None;
@@ -254,6 +317,7 @@ impl AddTorrentModalState {
         let trimmed = self.magnet_or_path_input.trim();
         if trimmed.is_empty() {
             self.loaded_metainfo = None;
+            self.raw_torrent_file = None;
             self.parsed_magnet = None;
             self.error = None;
             return;
@@ -263,6 +327,7 @@ impl AddTorrentModalState {
                 Ok(m) => {
                     self.parsed_magnet = Some(m);
                     self.loaded_metainfo = None;
+                    self.raw_torrent_file = None;
                     self.file_priorities.clear();
                     self.error = None;
                 }
@@ -356,8 +421,12 @@ pub fn render_downloads_workspace(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette)
     let ctx = ui.ctx().clone();
     let snap = app.dl.snapshot();
 
-    if snap.active_downloads > 0 || snap.seeding_torrents > 0 || app.dl_ui.link_modal.probing {
-        ctx.request_repaint_after(std::time::Duration::from_millis(80));
+    if snap.active_downloads > 0
+        || snap.seeding_torrents > 0
+        || app.dl_ui.link_modal.probing
+        || snap.mode.is_remote()
+    {
+        ctx.request_repaint_after(std::time::Duration::from_millis(120));
     }
 
     // Handle `Ctrl+V` quick-paste inside the Downloads workspace when no text field owns focus
@@ -397,22 +466,236 @@ pub fn render_downloads_workspace(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
 
-            // 1. Top Downloads Control Bar (Add URL, Add Torrent, Global Speed Limiters, DHT/Port, Magnet, VPN Shield)
+            // 1. Engine Mode Switcher & Live Mode Banner (Local Built-In Client vs. Remote qBittorrent Server)
+            render_engine_mode_header(ui, app, &snap, p);
+
+            // 2. Clean Non-Overlapping Action & Speed Throttling Bar (Magnet handler moved to Settings)
             render_downloads_control_bar(ui, app, &snap, p);
 
-            // 2. VPN Warning Banner whenever torrents exist (or Torrents filter is active) and VPN is Unprotected / Split-Tunnel
+            // 3. VPN Warning Banner in Local Mode whenever torrents exist and VPN is Unprotected / Split-Tunnel
             let has_any_torrent = snap.rows.iter().any(|r| r.kind == DownloadKind::Torrent);
-            if !snap.vpn_status.is_protected()
+            if !snap.mode.is_remote()
+                && !snap.vpn_status.is_protected()
                 && (has_any_torrent || app.dl_ui.filter_tab == DownloadsFilterTab::Torrents)
             {
                 render_inline_vpn_advisory_strip(ui, app, &snap, p);
             }
 
-            // 3. Filter Tabs & Quick Search Bar
+            // 4. Filter Tabs & Quick Search Bar
             render_filter_strip(ui, app, &snap, p);
 
-            // 4. Main Downloads & Torrents Table
+            // 5. Main Downloads & Torrents Table
             render_downloads_table(ui, app, &snap, p);
+        });
+}
+
+fn render_engine_mode_header(
+    ui: &mut Ui,
+    app: &mut ZipCatApp,
+    snap: &ManagerSnapshot,
+    p: &Palette,
+) {
+    let is_remote = snap.mode.is_remote();
+    let mode_accent = if is_remote { BLUE } else { ACCENT };
+
+    egui::Frame::new()
+        .fill(p.window_bg)
+        .stroke(Stroke::new(1.15_f32, mode_accent.gamma_multiply(0.65)))
+        .corner_radius(theme::SURFACE_RADIUS)
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+
+                // Mode Switcher Segmented Buttons
+                if theme::segmented_option(ui, !is_remote, "Local Built-In Client", p)
+                    .on_hover_text(
+                        "Use ZipCat's built-in Rust Multi-Chunk HTTP & BitTorrent engine on this PC",
+                    )
+                    .clicked()
+                    && is_remote
+                {
+                    app.set_downloader_mode(DownloaderMode::LocalEngine);
+                }
+
+                if theme::segmented_option(ui, is_remote, "Remote qBittorrent Server", p)
+                    .on_hover_text(
+                        "Trigger, throttle, and manage torrents externally on a remote qBittorrent WebUI server",
+                    )
+                    .clicked()
+                    && !is_remote
+                {
+                    app.set_downloader_mode(DownloaderMode::RemoteQbittorrent);
+                }
+
+                let (sep, _) = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
+                ui.painter().rect_filled(sep, 0.0, p.border_surf);
+
+                // Unmistakable Active Engine Indicator Pill
+                if !is_remote {
+                    theme::status_dot(ui, ACCENT);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("LOCAL ENGINE · Running on This PC")
+                                .size(11.6)
+                                .strong()
+                                .color(p.accent_text),
+                        )
+                        .truncate(),
+                    );
+                } else {
+                    let (dot_col, badge_txt) = match &snap.remote_conn {
+                        QbtConnectionState::Connected {
+                            endpoint,
+                            app_version,
+                            ..
+                        } => (
+                            GREEN,
+                            format!("REMOTE SERVER · qBittorrent {app_version} @ {endpoint}"),
+                        ),
+                        QbtConnectionState::Connecting { endpoint } => {
+                            (WARN, format!("REMOTE SERVER · Connecting to {endpoint}…"))
+                        }
+                        QbtConnectionState::Error { endpoint, message } => {
+                            (BAD, format!("REMOTE SERVER · {endpoint} ({message})"))
+                        }
+                        QbtConnectionState::Disconnected => {
+                            (WARN, "REMOTE SERVER · Not Connected".to_owned())
+                        }
+                    };
+                    theme::status_dot(ui, dot_col);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(badge_txt)
+                                .size(11.6)
+                                .strong()
+                                .color(dot_col),
+                        )
+                        .truncate(),
+                    );
+                }
+
+                // Right-side status pills (strictly inside a single non-wrapping horizontal row)
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+
+                    if is_remote {
+                        let srv_lbl = if snap.remote_conn.is_connected() {
+                            "Server Settings…"
+                        } else {
+                            "Connect Server…"
+                        };
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(srv_lbl).size(11.6).strong().color(BLUE),
+                                )
+                                .fill(BLUE.gamma_multiply(0.14))
+                                .stroke(Stroke::new(1.0_f32, BLUE.gamma_multiply(0.55)))
+                                .corner_radius(theme::CONTROL_RADIUS),
+                            )
+                            .on_hover_text("Configure remote qBittorrent WebUI URL & credentials")
+                            .clicked()
+                        {
+                            app.open_qbt_server_modal();
+                        }
+
+                        if snap.remote_conn.is_connected() {
+                            let port_col = match snap.port_status {
+                                PortListenStatus::OpenUpnp => GREEN,
+                                PortListenStatus::Listening => WARN,
+                                _ => p.text_weak,
+                            };
+                            let dht_txt = format!(
+                                "Server DHT: {} · Port {}",
+                                snap.dht_nodes, snap.listen_port
+                            );
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(dht_txt)
+                                            .size(11.4)
+                                            .color(p.text_secondary),
+                                    )
+                                    .fill(p.ctrl_bg)
+                                    .stroke(Stroke::new(1.0_f32, port_col.gamma_multiply(0.55)))
+                                    .corner_radius(theme::CONTROL_RADIUS),
+                                )
+                                .on_hover_text(
+                                    "Configure Remote qBittorrent Listen Port, UPnP, DHT/PEX/LSD & Speed Limits",
+                                )
+                                .clicked()
+                            {
+                                app.open_bt_network_settings_modal();
+                            }
+                        }
+                    } else {
+                        // Local Mode: Live VPN Shield Pill + Local DHT & Port Control Pill
+                        let (vpn_col, vpn_prefix) = match snap.vpn_status.state {
+                            VpnProtectionState::Protected => (GREEN, "🛡 "),
+                            VpnProtectionState::SplitTunnel => (WARN, "⚠ "),
+                            VpnProtectionState::Unprotected => (BAD, "⚠ "),
+                        };
+                        let ks_tag = if snap.vpn_killswitch || snap.bound_vpn_adapter.is_some() {
+                            " · Lock"
+                        } else {
+                            ""
+                        };
+                        let vpn_label =
+                            format!("{vpn_prefix}{}{ks_tag}", snap.vpn_status.toolbar_badge());
+                        let vpn_btn = egui::Button::new(
+                            RichText::new(&vpn_label)
+                                .size(11.5)
+                                .strong()
+                                .color(vpn_col),
+                        )
+                        .fill(vpn_col.gamma_multiply(0.14))
+                        .stroke(Stroke::new(1.0_f32, vpn_col.gamma_multiply(0.55)))
+                        .corner_radius(theme::CONTROL_RADIUS);
+
+                        if ui
+                            .add(vpn_btn)
+                            .on_hover_text(format!(
+                                "{}\nClick to configure VPN Kill-Switch & Interface Binding",
+                                snap.vpn_status.detail
+                            ))
+                            .clicked()
+                        {
+                            app.dl.refresh_vpn_now();
+                            app.open_bt_network_settings_modal();
+                        }
+
+                        let port_col = match snap.port_status {
+                            PortListenStatus::OpenUpnp => GREEN,
+                            PortListenStatus::Listening => BLUE,
+                            PortListenStatus::BindError => BAD,
+                            PortListenStatus::Offline => p.text_weak,
+                        };
+                        let dht_txt = if snap.dht_enabled {
+                            format!("DHT: {} · Port {}", snap.dht_nodes, snap.listen_port)
+                        } else {
+                            format!("DHT Off · Port {}", snap.listen_port)
+                        };
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(dht_txt).size(11.4).color(p.text_secondary),
+                                )
+                                .fill(p.ctrl_bg)
+                                .stroke(Stroke::new(1.0_f32, port_col.gamma_multiply(0.55)))
+                                .corner_radius(theme::CONTROL_RADIUS),
+                            )
+                            .on_hover_text(
+                                "Configure Local BitTorrent Listen Port, UPnP, DHT/PEX/LSD, and Speed Limits",
+                            )
+                            .clicked()
+                        {
+                            app.open_bt_network_settings_modal();
+                        }
+                    }
+                });
+            });
         });
 }
 
@@ -422,52 +705,93 @@ fn render_downloads_control_bar(
     snap: &ManagerSnapshot,
     p: &Palette,
 ) {
-    theme::card_frame(p, Margin::symmetric(10, 8)).show(ui, |ui| {
+    let is_remote = snap.mode.is_remote();
+    let remote_ready = !is_remote || snap.remote_conn.is_connected();
+
+    theme::card_frame(p, Margin::symmetric(10, 7)).show(ui, |ui| {
         ui.set_width(ui.available_width());
+        // Pure left-to-right wrapped flow (no competing right-to-left sublayout) so controls never overlap!
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
 
-            if theme::primary_button(ui, true, Some(icon::ADD), "Add URL / Links")
+            if is_remote {
+                if theme::primary_button(
+                    ui,
+                    remote_ready,
+                    Some(icon::ADD),
+                    "Send Magnet / URLs",
+                )
                 .on_hover_text(
-                    "Multi-threaded chunked HTTP/HTTPS downloader & batch webpage link parser",
+                    "Send magnet:? links or .torrent URLs to download on your remote qBittorrent server",
                 )
                 .clicked()
-            {
-                app.open_link_grabber_modal(None);
-            }
+                {
+                    app.open_link_grabber_modal(None);
+                }
 
-            if theme::ghost_action_button(
-                ui,
-                true,
-                Some(icon::DOWNLOADS),
-                Some(BLUE),
-                "+ Torrent / Magnet",
-                p,
-            )
-            .on_hover_text("Open a .torrent file or paste a magnet:? link")
-            .clicked()
-            {
-                app.open_add_torrent_modal(None);
+                if theme::ghost_action_button(
+                    ui,
+                    remote_ready,
+                    Some(icon::DOWNLOADS),
+                    Some(BLUE),
+                    "+ Upload .torrent",
+                    p,
+                )
+                .on_hover_text(
+                    "Upload a local .torrent file or magnet link directly to your remote qBittorrent server",
+                )
+                .clicked()
+                {
+                    app.open_add_torrent_modal(None);
+                }
+            } else {
+                if theme::primary_button(ui, true, Some(icon::ADD), "Add URL / Links")
+                    .on_hover_text(
+                        "Multi-threaded chunked HTTP/HTTPS downloader & batch webpage link parser",
+                    )
+                    .clicked()
+                {
+                    app.open_link_grabber_modal(None);
+                }
+
+                if theme::ghost_action_button(
+                    ui,
+                    true,
+                    Some(icon::DOWNLOADS),
+                    Some(BLUE),
+                    "+ Torrent / Magnet",
+                    p,
+                )
+                .on_hover_text("Open a .torrent file or paste a magnet:? link locally")
+                .clicked()
+                {
+                    app.open_add_torrent_modal(None);
+                }
             }
 
             let (sep1, _) = ui.allocate_exact_size(Vec2::new(1.0, 20.0), Sense::hover());
             ui.painter().rect_filled(sep1, 0.0, p.border_surf);
 
-            let has_rows = !snap.rows.is_empty();
+            let has_rows = remote_ready && !snap.rows.is_empty();
             if ui
                 .add_enabled(has_rows, egui::Button::new("Resume All"))
-                .on_hover_text("Start or resume all downloads & torrents")
+                .on_hover_text(if is_remote {
+                    "Start / resume all torrents on remote qBittorrent server"
+                } else {
+                    "Start / resume all local downloads & torrents"
+                })
                 .clicked()
             {
-                let has_paused_torrents = snap.rows.iter().any(|r| {
-                    r.kind == DownloadKind::Torrent
-                        && matches!(
-                            r.status,
-                            DownloadStatus::Paused
-                                | DownloadStatus::WaitingForVpn
-                                | DownloadStatus::PausedVpnDrop
-                        )
-                });
+                let has_paused_torrents = !is_remote
+                    && snap.rows.iter().any(|r| {
+                        r.kind == DownloadKind::Torrent
+                            && matches!(
+                                r.status,
+                                DownloadStatus::Paused
+                                    | DownloadStatus::WaitingForVpn
+                                    | DownloadStatus::PausedVpnDrop
+                            )
+                    });
                 if has_paused_torrents && !snap.vpn_status.is_protected() {
                     if let Some(first_t) = snap.rows.iter().find(|r| {
                         r.kind == DownloadKind::Torrent && !r.status.is_active()
@@ -490,13 +814,14 @@ fn render_downloads_control_bar(
                 app.dl.pause_all();
             }
 
-            let any_done = snap
-                .rows
-                .iter()
-                .any(|r| r.status == DownloadStatus::Completed);
+            let any_done = remote_ready
+                && snap
+                    .rows
+                    .iter()
+                    .any(|r| r.status == DownloadStatus::Completed);
             if ui
                 .add_enabled(any_done, egui::Button::new("Clear Done"))
-                .on_hover_text("Remove completed entries from the session list (keeps files on disk)")
+                .on_hover_text("Remove completed items from list (keeps downloaded files)")
                 .clicked()
             {
                 app.dl.clear_completed();
@@ -505,7 +830,7 @@ fn render_downloads_control_bar(
             let (sep2, _) = ui.allocate_exact_size(Vec2::new(1.0, 20.0), Sense::hover());
             ui.painter().rect_filled(sep2, 0.0, p.border_surf);
 
-            // Global Download & Upload Speed Throttling Presets
+            // Global Download & Upload Speed Throttling Presets (applies to Local or Remote server)
             render_speed_limit_combo(
                 ui,
                 "dl_global_down_combo",
@@ -515,9 +840,11 @@ fn render_downloads_control_bar(
                 ACCENT,
                 p,
                 |new_kib| {
-                    app.prefs.dl_global_down_kib = new_kib;
+                    if !is_remote {
+                        app.prefs.dl_global_down_kib = new_kib;
+                        app.prefs.save();
+                    }
                     app.dl.set_global_down_limit_kib(new_kib);
-                    app.prefs.save();
                 },
             );
 
@@ -530,117 +857,13 @@ fn render_downloads_control_bar(
                 BLUE,
                 p,
                 |new_kib| {
-                    app.prefs.dl_global_up_kib = new_kib;
+                    if !is_remote {
+                        app.prefs.dl_global_up_kib = new_kib;
+                        app.prefs.save();
+                    }
                     app.dl.set_global_up_limit_kib(new_kib);
-                    app.prefs.save();
                 },
             );
-
-            // Right-aligned pills: VPN Shield, Magnet Association, DHT & Port Settings
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-
-                // 1. Live VPN Shield Pill
-                let (vpn_col, vpn_prefix) = match snap.vpn_status.state {
-                    VpnProtectionState::Protected => (GREEN, "🛡 "),
-                    VpnProtectionState::SplitTunnel => (WARN, "⚠ "),
-                    VpnProtectionState::Unprotected => (BAD, "⚠ "),
-                };
-                let ks_tag = if snap.vpn_killswitch || snap.bound_vpn_adapter.is_some() {
-                    " · Lock"
-                } else {
-                    ""
-                };
-                let vpn_label = format!(
-                    "{vpn_prefix}{}{ks_tag}",
-                    snap.vpn_status.toolbar_badge()
-                );
-                let vpn_btn = egui::Button::new(
-                    RichText::new(&vpn_label)
-                        .size(11.6)
-                        .strong()
-                        .color(vpn_col),
-                )
-                .fill(vpn_col.gamma_multiply(0.14))
-                .stroke(Stroke::new(1.0_f32, vpn_col.gamma_multiply(0.55)))
-                .corner_radius(theme::CONTROL_RADIUS);
-
-                if ui
-                    .add(vpn_btn)
-                    .on_hover_text(format!(
-                        "{}\nClick to configure VPN Kill-Switch & Interface Binding",
-                        snap.vpn_status.detail
-                    ))
-                    .clicked()
-                {
-                    app.dl.refresh_vpn_now();
-                    app.open_bt_network_settings_modal();
-                }
-
-                // 2. DHT & Port Control Pill
-                let port_col = match snap.port_status {
-                    PortListenStatus::OpenUpnp => GREEN,
-                    PortListenStatus::Listening => BLUE,
-                    PortListenStatus::BindError => BAD,
-                    PortListenStatus::Offline => p.text_weak,
-                };
-                let dht_txt = if snap.dht_enabled {
-                    format!("DHT: {} · Port {}", snap.dht_nodes, snap.listen_port)
-                } else {
-                    format!("DHT Off · Port {}", snap.listen_port)
-                };
-                let net_btn = egui::Button::new(
-                    RichText::new(dht_txt).size(11.5).color(p.text_secondary),
-                )
-                .fill(p.ctrl_bg)
-                .stroke(Stroke::new(1.0_f32, port_col.gamma_multiply(0.55)))
-                .corner_radius(theme::CONTROL_RADIUS);
-                if ui
-                    .add(net_btn)
-                    .on_hover_text(
-                        "Configure BitTorrent Listen Port, UPnP, DHT/PEX/LSD, and Custom Speed Limits",
-                    )
-                    .clicked()
-                {
-                    app.open_bt_network_settings_modal();
-                }
-
-                // 3. One-Click Magnet Link Handler Registration Pill
-                let mag_on = app.dl_ui.magnet_registered;
-                let mag_col = if mag_on { GREEN } else { p.text_secondary };
-                let mag_txt = if mag_on {
-                    "Magnet ✓"
-                } else {
-                    "Handle Magnet Links"
-                };
-                let mag_btn =
-                    egui::Button::new(RichText::new(mag_txt).size(11.5).color(mag_col))
-                        .fill(if mag_on {
-                            GREEN.gamma_multiply(0.12)
-                        } else {
-                            p.ctrl_bg
-                        })
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            if mag_on {
-                                GREEN.gamma_multiply(0.45)
-                            } else {
-                                p.border_ctrl
-                            },
-                        ))
-                        .corner_radius(theme::CONTROL_RADIUS);
-                if ui
-                    .add(mag_btn)
-                    .on_hover_text(if mag_on {
-                        "ZipCat is registered for magnet: links & .torrent files (click to unregister)"
-                    } else {
-                        "One-click register ZipCat as your default magnet: link & .torrent handler"
-                    })
-                    .clicked()
-                {
-                    app.toggle_magnet_handler(!mag_on);
-                }
-            });
         });
     });
 }
@@ -803,10 +1026,57 @@ fn render_downloads_table(
         .collect();
 
     let avail_h = ui.available_height().max(120.0);
+    let is_remote = snap.mode.is_remote();
 
     theme::card_frame(p, Margin::same(0)).show(ui, |ui| {
         ui.set_min_height(avail_h);
         ui.set_width(ui.available_width());
+
+        if is_remote && !snap.remote_conn.is_connected() {
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), avail_h),
+                Layout::top_down(Align::Center),
+                |ui| {
+                    ui.add_space((avail_h * 0.24).max(24.0));
+                    ui.label(
+                        RichText::new("Remote qBittorrent Server Mode")
+                            .size(15.5)
+                            .strong()
+                            .color(BLUE),
+                    );
+                    ui.add_space(4.0);
+                    let sub = match &snap.remote_conn {
+                        QbtConnectionState::Connecting { endpoint } => {
+                            format!("Connecting to {endpoint}…")
+                        }
+                        QbtConnectionState::Error { endpoint, message } => {
+                            format!("Connection to {endpoint} failed: {message}")
+                        }
+                        _ => "Connect to your external qBittorrent WebUI server (NAS, seedbox, Docker, or LAN) to trigger and manage torrents remotely.".to_owned(),
+                    };
+                    ui.label(RichText::new(sub).size(12.3).color(p.text_weak));
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        let pad = ((ui.available_width() - 330.0) * 0.5).max(0.0);
+                        ui.add_space(pad);
+                        if theme::primary_button(
+                            ui,
+                            true,
+                            Some(icon::GLOBE),
+                            "Connect qBittorrent Server…",
+                        )
+                        .clicked()
+                        {
+                            app.open_qbt_server_modal();
+                        }
+                        if ui.button("Switch to Local Client").clicked() {
+                            app.set_downloader_mode(DownloaderMode::LocalEngine);
+                        }
+                    });
+                },
+            );
+            return;
+        }
 
         if visible.is_empty() {
             ui.allocate_ui_with_layout(
@@ -815,29 +1085,51 @@ fn render_downloads_table(
                 |ui| {
                     ui.add_space((avail_h * 0.25).max(24.0));
                     ui.label(
-                        RichText::new("No Downloads or Torrents in Queue")
-                            .size(15.0)
-                            .strong()
-                            .color(p.text_primary),
+                        RichText::new(if is_remote {
+                            "No Torrents on Remote qBittorrent Server"
+                        } else {
+                            "No Downloads or Torrents in Local Queue"
+                        })
+                        .size(15.0)
+                        .strong()
+                        .color(p.text_primary),
                     );
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new(
-                            "Paste URLs or magnet:? links (Ctrl+V), drop a .torrent file, or use the buttons below.",
-                        )
+                        RichText::new(if is_remote {
+                            "Send magnet:? links, URLs, or local .torrent files directly to your remote server."
+                        } else {
+                            "Paste URLs or magnet:? links (Ctrl+V), drop a .torrent file, or use the buttons below."
+                        })
                         .size(12.3)
                         .color(p.text_weak),
                     );
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        let pad = ((ui.available_width() - 320.0) * 0.5).max(0.0);
+                        let pad = ((ui.available_width() - 330.0) * 0.5).max(0.0);
                         ui.add_space(pad);
-                        if theme::primary_button(ui, true, Some(icon::ADD), "Add Web URL / Parse Links")
-                            .clicked()
+                        if theme::primary_button(
+                            ui,
+                            true,
+                            Some(icon::ADD),
+                            if is_remote {
+                                "Send Magnet / URLs to Server"
+                            } else {
+                                "Add Web URL / Parse Links"
+                            },
+                        )
+                        .clicked()
                         {
                             app.open_link_grabber_modal(None);
                         }
-                        if ui.button("+ Open .torrent / Magnet").clicked() {
+                        if ui
+                            .button(if is_remote {
+                                "+ Upload .torrent to Server"
+                            } else {
+                                "+ Open .torrent / Magnet"
+                            })
+                            .clicked()
+                        {
                             app.open_add_torrent_modal(None);
                         }
                     });
@@ -913,12 +1205,16 @@ fn render_downloads_table(
                                 || app.dl_ui.focused_id == Some(item.id);
                             row.set_selected(is_sel);
 
-                            // Col 1: Type badge (`WEB` vs `BT`)
+                            // Col 1: Type badge (`WEB` vs `BT` vs `QBT` remote)
                             row.col(|ui| {
                                 ui.add_space(6.0);
-                                let (tag, col) = match item.kind {
-                                    DownloadKind::WebHttp => ("WEB", ACCENT),
-                                    DownloadKind::Torrent => ("BT", BLUE),
+                                let (tag, col) = if is_remote {
+                                    ("QBT", GREEN)
+                                } else {
+                                    match item.kind {
+                                        DownloadKind::WebHttp => ("WEB", ACCENT),
+                                        DownloadKind::Torrent => ("BT", BLUE),
+                                    }
                                 };
                                 egui::Frame::new()
                                     .fill(col.gamma_multiply(0.16))
@@ -1094,7 +1390,8 @@ fn render_downloads_table(
                                         .on_hover_text("Start / Resume")
                                         .clicked()
                                 {
-                                    if item.kind == DownloadKind::Torrent
+                                    if !is_remote
+                                        && item.kind == DownloadKind::Torrent
                                         && !snap.vpn_status.is_protected()
                                     {
                                         pending_resume_vpn_prompt =
@@ -1104,7 +1401,19 @@ fn render_downloads_table(
                                     }
                                 }
 
-                                if let Some(ref out_p) = item.output_path
+                                if is_remote {
+                                    if ui
+                                        .small_button("📋")
+                                        .on_hover_text(format!(
+                                            "Copy remote server save path ({})",
+                                            item.save_dir.display()
+                                        ))
+                                        .clicked()
+                                    {
+                                        ui.ctx().copy_text(item.save_dir.display().to_string());
+                                        app.show_toast("Copied remote server save path");
+                                    }
+                                } else if let Some(ref out_p) = item.output_path
                                     && out_p.exists()
                                 {
                                     let is_arch = ArchiveFormat::from_path(out_p).is_some()
@@ -1160,7 +1469,8 @@ fn render_downloads_table(
                                         ui.close();
                                     }
                                 } else if ui.button("Start / Resume").clicked() {
-                                    if item.kind == DownloadKind::Torrent
+                                    if !is_remote
+                                        && item.kind == DownloadKind::Torrent
                                         && !snap.vpn_status.is_protected()
                                     {
                                         pending_resume_vpn_prompt =
@@ -1171,7 +1481,12 @@ fn render_downloads_table(
                                     ui.close();
                                 }
 
-                                if let Some(ref out_p) = item.output_path
+                                if is_remote {
+                                    if ui.button("Copy Remote Save Path").clicked() {
+                                        ui.ctx().copy_text(item.save_dir.display().to_string());
+                                        ui.close();
+                                    }
+                                } else if let Some(ref out_p) = item.output_path
                                     && out_p.exists()
                                 {
                                     if ui.button("Open in ZipCat Explorer").clicked() {
@@ -2017,6 +2332,10 @@ pub fn render_top_priority_downloads_modal(
         render_vpn_advisory_modal(ctx, app, p);
         return true;
     }
+    if app.dl_ui.qbt_modal.open {
+        render_qbt_server_modal(ctx, app, p);
+        return true;
+    }
     if app.dl_ui.net_settings_modal.open {
         render_bt_network_settings_modal(ctx, app, p);
         return true;
@@ -2030,6 +2349,169 @@ pub fn render_top_priority_downloads_modal(
         return true;
     }
     false
+}
+
+// 0. Remote qBittorrent WebUI Server Connection Modal
+fn render_qbt_server_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
+    let modal_w = theme::modal_width(ctx, 500.0);
+    let conn_state = app.dl.qbt.connection_state();
+    let label_w = (modal_w * 0.28).clamp(110.0, 145.0);
+    let field_w = (modal_w - label_w - 14.0).max(170.0);
+
+    let mut do_connect = false;
+    let mut do_disconnect = false;
+    let mut do_forget = false;
+
+    let modal = egui::Modal::new(Id::unique("qbt_remote_server_modal"))
+        .frame(theme::modal_frame(p))
+        .show(ctx, |ui| {
+            ui.set_width(modal_w);
+            ui.spacing_mut().item_spacing.y = 10.0;
+
+            if theme::modal_header(
+                ui,
+                Some((icon::GLOBE, BLUE)),
+                "Remote qBittorrent Server Control",
+                p,
+            ) {
+                app.dl_ui.qbt_modal.open = false;
+            }
+
+            let (st_col, st_txt) = match &conn_state {
+                QbtConnectionState::Connected {
+                    endpoint,
+                    app_version,
+                    api_version,
+                } => (
+                    GREEN,
+                    format!("Connected: qBittorrent {app_version} (API {api_version}) @ {endpoint}"),
+                ),
+                QbtConnectionState::Connecting { endpoint } => {
+                    (WARN, format!("Connecting to {endpoint}…"))
+                }
+                QbtConnectionState::Error { endpoint, message } => {
+                    (BAD, format!("{endpoint}: {message}"))
+                }
+                QbtConnectionState::Disconnected => (
+                    p.text_weak,
+                    "Enter your qBittorrent WebUI address and credentials below.".to_owned(),
+                ),
+            };
+
+            egui::Frame::new()
+                .fill(p.faint_bg)
+                .stroke(Stroke::new(1.0_f32, p.border_surf))
+                .corner_radius(theme::CONTROL_RADIUS)
+                .inner_margin(Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(st_txt).size(11.8).color(st_col));
+                });
+
+            egui::Grid::new("qbt_server_form_grid")
+                .num_columns(2)
+                .spacing([10.0, 9.0])
+                .min_col_width(label_w)
+                .show(ui, |ui| {
+                    ui.label(RichText::new("WebUI URL").size(12.2).color(p.text_secondary));
+                    ui.add_sized(
+                        [field_w, 28.0],
+                        egui::TextEdit::singleline(&mut app.dl_ui.qbt_modal.base_url)
+                            .hint_text("http://192.168.1.50:8080 or https://seedbox.example.com"),
+                    );
+                    ui.end_row();
+
+                    ui.label(RichText::new("Username").size(12.2).color(p.text_secondary));
+                    ui.add_sized(
+                        [field_w, 28.0],
+                        egui::TextEdit::singleline(&mut app.dl_ui.qbt_modal.username)
+                            .hint_text("admin"),
+                    );
+                    ui.end_row();
+
+                    ui.label(RichText::new("Password").size(12.2).color(p.text_secondary));
+                    ui.horizontal(|ui| {
+                        let show_w = 56.0;
+                        ui.add_sized(
+                            [(field_w - show_w - 6.0).max(100.0), 28.0],
+                            egui::TextEdit::singleline(&mut app.dl_ui.qbt_modal.password)
+                                .password(!app.dl_ui.qbt_modal.show_password)
+                                .hint_text("WebUI password"),
+                        );
+                        let toggle_lbl = if app.dl_ui.qbt_modal.show_password {
+                            "Hide"
+                        } else {
+                            "Show"
+                        };
+                        if ui
+                            .add_sized([show_w, 28.0], egui::Button::new(toggle_lbl))
+                            .clicked()
+                        {
+                            app.dl_ui.qbt_modal.show_password =
+                                !app.dl_ui.qbt_modal.show_password;
+                        }
+                    });
+                    ui.end_row();
+                });
+
+            ui.checkbox(
+                &mut app.dl_ui.qbt_modal.accept_invalid_certs,
+                "Allow self-signed HTTPS certificates (common on LAN / NAS WebUIs)",
+            );
+            ui.checkbox(
+                &mut app.dl_ui.qbt_modal.remember_credentials,
+                "Remember server credentials (encrypted locally with Windows DPAPI)",
+            );
+
+            if let Some(ref err) = app.dl_ui.qbt_modal.error {
+                ui.label(RichText::new(err).size(11.8).color(BAD));
+            }
+
+            ui.separator();
+            ui.horizontal(|ui| {
+                if conn_state.is_connected() && ui.button("Disconnect").clicked() {
+                    do_disconnect = true;
+                }
+                if ui.button("Forget Saved").clicked() {
+                    do_forget = true;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::primary_button(ui, true, Some(icon::GLOBE), "Connect & Switch to Remote")
+                        .clicked()
+                    {
+                        do_connect = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        app.dl_ui.qbt_modal.open = false;
+                    }
+                });
+            });
+        });
+
+    if modal.should_close() {
+        app.dl_ui.qbt_modal.open = false;
+    }
+
+    if do_connect {
+        match app.dl_ui.qbt_modal.to_config() {
+            Ok(cfg) => {
+                app.prefs.dl_mode = DownloaderMode::RemoteQbittorrent;
+                app.prefs.save();
+                app.dl.connect_remote_qbittorrent(cfg);
+                app.dl_ui.qbt_modal.open = false;
+            }
+            Err(e) => {
+                app.dl_ui.qbt_modal.error = Some(e);
+            }
+        }
+    } else if do_disconnect {
+        app.dl.disconnect_remote_qbittorrent(false);
+    } else if do_forget {
+        app.dl.disconnect_remote_qbittorrent(true);
+        app.dl_ui.qbt_modal.password.clear();
+        app.dl_ui.qbt_modal.remember_credentials = false;
+        app.show_toast("Cleared saved qBittorrent server profile");
+    }
 }
 
 // 1. Pre-Torrent VPN Safety Advisory Modal
@@ -2217,6 +2699,13 @@ fn render_link_grabber_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palet
     let mut trigger_parse_text = false;
     let mut trigger_scrape_page = false;
 
+    let is_remote = app.dl.mode().is_remote();
+    let modal_title = if is_remote {
+        "Send Magnet / Torrent URLs to Remote qBittorrent"
+    } else {
+        "Multi-Threaded Web Downloader & Link Parser"
+    };
+
     let modal = egui::Modal::new(Id::unique("dl_link_grabber_modal"))
         .frame(theme::modal_frame(p))
         .show(ctx, |ui| {
@@ -2225,8 +2714,8 @@ fn render_link_grabber_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palet
 
             if theme::modal_header(
                 ui,
-                Some((icon::DOWNLOADS, ACCENT)),
-                "Multi-Threaded Web Downloader & Link Parser",
+                Some((icon::DOWNLOADS, if is_remote { BLUE } else { ACCENT })),
+                modal_title,
                 p,
             ) {
                 app.dl_ui.link_modal.open = false;
@@ -2567,6 +3056,7 @@ fn render_link_grabber_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palet
 
 // 3. Add Torrent / Magnet Modal
 fn render_add_torrent_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
+    let is_remote = app.dl.mode().is_remote();
     let modal_w = theme::modal_width(ctx, 620.0);
     let vpn = app.dl.current_vpn_status();
     let mut submit_torrent = false;
@@ -2580,40 +3070,62 @@ fn render_add_torrent_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palett
             if theme::modal_header(
                 ui,
                 Some((icon::DOWNLOADS, BLUE)),
-                "Add BitTorrent (.torrent or Magnet Link)",
+                if is_remote {
+                    "Send Torrent / Magnet to Remote qBittorrent Server"
+                } else {
+                    "Add BitTorrent (.torrent or Magnet Link)"
+                },
                 p,
             ) {
                 app.dl_ui.torrent_modal.open = false;
             }
 
-            // Live VPN Status Banner inside Add Torrent modal
-            let (v_col, v_icon) = match vpn.state {
-                VpnProtectionState::Protected => (GREEN, "🛡"),
-                VpnProtectionState::SplitTunnel => (WARN, "⚠"),
-                VpnProtectionState::Unprotected => (BAD, "⚠"),
-            };
-            egui::Frame::new()
-                .fill(v_col.gamma_multiply(0.12))
-                .stroke(Stroke::new(1.0_f32, v_col.gamma_multiply(0.5)))
-                .corner_radius(theme::CONTROL_RADIUS)
-                .inner_margin(Margin::symmetric(10, 6))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
+            if is_remote {
+                let conn = app.dl.qbt.connection_state();
+                egui::Frame::new()
+                    .fill(BLUE.gamma_multiply(0.12))
+                    .stroke(Stroke::new(1.0_f32, BLUE.gamma_multiply(0.5)))
+                    .corner_radius(theme::CONTROL_RADIUS)
+                    .inner_margin(Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
                         ui.label(
-                            RichText::new(format!("{v_icon} {}", vpn.toolbar_badge()))
+                            RichText::new(format!("🌐 Target: {}", conn.badge_text()))
                                 .size(12.0)
                                 .strong()
-                                .color(v_col),
-                        );
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&vpn.detail).size(11.4).color(p.text_secondary),
-                            )
-                            .truncate(),
+                                .color(BLUE),
                         );
                     });
-                });
+            } else {
+                // Live VPN Status Banner inside Local Add Torrent modal
+                let (v_col, v_icon) = match vpn.state {
+                    VpnProtectionState::Protected => (GREEN, "🛡"),
+                    VpnProtectionState::SplitTunnel => (WARN, "⚠"),
+                    VpnProtectionState::Unprotected => (BAD, "⚠"),
+                };
+                egui::Frame::new()
+                    .fill(v_col.gamma_multiply(0.12))
+                    .stroke(Stroke::new(1.0_f32, v_col.gamma_multiply(0.5)))
+                    .corner_radius(theme::CONTROL_RADIUS)
+                    .inner_margin(Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("{v_icon} {}", vpn.toolbar_badge()))
+                                    .size(12.0)
+                                    .strong()
+                                    .color(v_col),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&vpn.detail).size(11.4).color(p.text_secondary),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    });
+            }
 
             egui::ScrollArea::vertical()
                 .id_salt("add_torrent_modal_scroll")

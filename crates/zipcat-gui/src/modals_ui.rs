@@ -690,6 +690,13 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
                 app.settings_open = false;
             }
 
+            egui::ScrollArea::vertical()
+                .id_salt("settings_modal_body_scroll")
+                .max_height(theme::modal_max_body_height(ctx, 150.0))
+                .show(ui, |ui| {
+                    ui.set_width(modal_w);
+                    ui.spacing_mut().item_spacing.y = 10.0;
+
             // Row 1: Theme
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
@@ -786,6 +793,84 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
             if apply_defaults {
                 app.apply_default_archive_handler();
             }
+            ui.separator();
+
+            // Row 2b: Default Magnet Link & .torrent File Handler (moved here from Downloads toolbar)
+            let mut set_magnet_default = false;
+            let mut remove_magnet_default = false;
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Default Magnet Link & .torrent Handler")
+                            .size(13.0)
+                            .strong()
+                            .color(p.text_primary),
+                    );
+                    ui.label(
+                        RichText::new(if app.dl_ui.magnet_registered {
+                            "Registered — clicking magnet:? links or .torrent files opens ZipCat Downloads."
+                        } else {
+                            "Associate magnet:? URIs and .torrent files with ZipCat's downloader."
+                        })
+                        .size(11.5)
+                        .color(if app.dl_ui.magnet_registered {
+                            GREEN
+                        } else {
+                            p.text_weak
+                        }),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if app.dl_ui.magnet_registered {
+                        if ui.button("Unregister").clicked() {
+                            remove_magnet_default = true;
+                        }
+                        if ui.button("Re-apply").clicked() {
+                            set_magnet_default = true;
+                        }
+                    } else if theme::primary_button(ui, true, Some(icon::CHECK), "Set as Default")
+                        .clicked()
+                    {
+                        set_magnet_default = true;
+                    }
+                });
+            });
+            if set_magnet_default {
+                app.toggle_magnet_handler(true);
+            } else if remove_magnet_default {
+                app.toggle_magnet_handler(false);
+            }
+            ui.separator();
+
+            // Row 2c: System Tray Background Persistence (Enabled by Default)
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Keep ZipCat Running in System Tray")
+                            .size(13.0)
+                            .strong()
+                            .color(p.text_primary),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Continue active downloads and torrents in the background when the window is closed.",
+                        )
+                        .size(11.5)
+                        .color(p.text_weak),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::toggle_switch(ui, &mut app.prefs.close_to_tray, p).changed() {
+                        app.tray.set_visible(app.prefs.close_to_tray);
+                        app.prefs.save();
+                        app.show_toast(if app.prefs.close_to_tray {
+                            "Enabled System Tray background persistence"
+                        } else {
+                            "Disabled System Tray persistence — closing the window will exit ZipCat"
+                        });
+                    }
+                });
+            });
             ui.separator();
 
             // Row 3: Default Thread Count
@@ -976,36 +1061,7 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
             if toggle_shell {
                 app.toggle_shell_extension(desired_shell);
             }
-            ui.separator();
-
-            // Row 5b: Magnet Links & .torrent Association
-            let mut desired_magnet = app.dl_ui.magnet_registered;
-            let mut toggle_magnet = false;
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("Magnet Links & .torrent Handler")
-                            .size(13.0)
-                            .strong()
-                            .color(p.text_primary),
-                    );
-                    ui.label(
-                        RichText::new(
-                            "Open magnet:? links and .torrent files directly in ZipCat Downloads.",
-                        )
-                        .size(11.5)
-                        .color(p.text_weak),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::toggle_switch(ui, &mut desired_magnet, p).changed() {
-                        toggle_magnet = true;
-                    }
-                });
-            });
-            if toggle_magnet {
-                app.toggle_magnet_handler(desired_magnet);
-            }
+                }); // end settings ScrollArea
             ui.separator();
 
             // Row 6: Version & Auto-Updater

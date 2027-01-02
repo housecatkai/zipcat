@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/housecatkai/zipcat/releases/latest"><strong>Download Latest Release (v1.5.0)</strong></a>
+  <a href="https://github.com/housecatkai/zipcat/releases/latest"><strong>Download Latest Release (v2.0.0)</strong></a>
 </p>
 
 ---
@@ -24,7 +24,8 @@
 - **ZipCat Encryption System (Encrypted Containers & Drives)**: Create, mount, re-key, and browse `.hc` / `.tc` encrypted containers and raw partitions across **all 15 XTS single & cascaded cipher suites** (`AES`, `Serpent`, `Twofish`, `Camellia`, `Kuznyechik` + 2/3-way cascades) and **all 6 KDFs** (`Argon2id` + 5 `PBKDF2-HMAC` PRFs), with keyfiles, custom PIM, plausible-deniability **Hidden Volumes** + write guards, pure-Rust `exFAT` / `FAT32` / `NTFS`, **Zero-Driver In-App Vault Mode**, and real **Windows Drive Letters (`D:`–`Z:`)** via dynamically loaded WinFsp (`Ctrl+Shift+D` Emergency Dismount All).
 - **Multi-Threaded Chunked Web Downloader, Pure-Rust BitTorrent Client & VPN Guard (`Ctrl+J`)**:
   - **8-Thread Default (`1..=32`) Work-Stealing HTTP/HTTPS Downloader & Smart Link Parser**: Parse direct links, clipboard batches, or scraped HTML webpages; dynamically split slow tail chunks (`>= 2 MiB`) across idle range workers; visualize live chunk cursors; pause/resume `.zcpart` downloads; verify SHA-256; and auto-open or extract archives on completion.
-  - **Pure-Rust qBittorrent-Class BitTorrent Engine**: `.torrent` and `magnet:?` support (BEP-9 `ut_metadata` live magnet resolution), one-click OS `magnet:` & `.torrent` registration with single-instance IPC handoff, global & per-torrent Download/Upload `KiB/s` speed throttling, BEP-5 Mainline Kademlia DHT, PEX (BEP-11), LSD (BEP-14), configurable TCP/UDP port control + UPnP IGD port forwarding, per-file priority/skip, sequential mode, and a 5-tab bottom inspector (`General`, `Files`, `Trackers`, `Peers`, `60s Speed Graph`).
+  - **Pure-Rust qBittorrent-Class BitTorrent Engine & Remote qBittorrent Server Control**: Switch seamlessly in the Downloads header between **Local Built-In Client** mode (`.torrent` & `magnet:?` BEP-9 resolution, Global & Per-Task Download/Upload `KiB/s` throttling, BEP-5 Mainline DHT, PEX, LSD, Port Control + UPnP IGD, per-file priority/skip, sequential mode, and 5-tab bottom inspector) and **Remote qBittorrent Server** mode (triggering, uploading `.torrent`s/magnets, throttling, and inspecting torrents externally on a remote qBittorrent 4.x/5.x+ WebUI server with DPAPI-encrypted saved credentials).
+  - **System Tray Background Persistence**: Native Win32 System Tray icon (enabled by default, configurable in Settings) keeps downloads, torrents, and transfers running silently in the background when the main window is closed, with live speed tooltips, right-click quick actions, and instant single-instance wakeup.
   - **Zero-Telemetry Win32 VPN Detector & Kill-Switch**: Instant `< 0.5 ms` Windows routing-table & adapter analysis (`GetAdaptersAddresses` + `GetBestInterfaceEx`) detecting full-tunnel VPNs vs. split-tunnel/IPv6 leaks or exposed direct ISP routes—advising users before starting torrents, queuing downloads to auto-start on VPN connect, and optionally binding BitTorrent sockets strictly to a VPN interface.
 - **Obsidian & Orange UI**: Dark (default), True-Black OLED, and Light themes with native Windows `Segoe UI` typography, resizable dynamically adapting columns, collapsed-by-default rail, and zero accessed-file history logging.
 - **FTP / FTPS / SFTP / SSH Network & Dual-Pane Same-Server Mode**: Browse remote servers directly inside Dual-Pane Explorer via a **Windows File Explorer-style working address bar** (`sftp://`, `ssh://`, `ftps://`, `ftp://`, `%APPDATA%`, `C:\...`), mount the same server in both panes for **instant server-side Copy & Move** (zero local download/upload), and stream `Archive ↔ Remote` directly in RAM with clear warning icons on unencrypted `ftp://` connections.
@@ -79,6 +80,7 @@ zc dl vpn
 zc dl get https://example.com/release.7z -c 8 --limit-kib 10240
 zc dl parse https://example.com/downloads --scrape
 zc dl torrent "magnet:?xt=urn:btih:..." --port 51413 --down-kib 20480 --up-kib 2048 --require-vpn
+zc dl qbt --server http://192.168.1.50:8080 -u admin -p "secret" --add "magnet:?xt=urn:btih:..."
 zc dl magnet register
 
 # Check for and install updates

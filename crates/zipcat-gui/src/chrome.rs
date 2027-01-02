@@ -221,7 +221,13 @@ pub fn render_titlebar(ui: &mut Ui, ctx: &egui::Context, app: &mut ZipCatApp, p:
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    draw_window_controls(ui, ctx, is_maximized, p);
+                    if draw_window_controls(ui, ctx, is_maximized, app.prefs.close_to_tray, p) {
+                        if app.prefs.close_to_tray && !app.tray.is_quit_requested() {
+                            app.hide_to_system_tray(ctx);
+                        } else {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    }
 
                     ui.add_space(8.0);
                     let theme_btn = egui::Button::new(
@@ -413,7 +419,14 @@ fn draw_titlebar_tab(
     }
 }
 
-fn draw_window_controls(ui: &mut Ui, ctx: &egui::Context, is_maximized: bool, p: &Palette) {
+fn draw_window_controls(
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    is_maximized: bool,
+    close_to_tray: bool,
+    p: &Palette,
+) -> bool {
+    let mut clicked_close = false;
     let (c_rect, c_resp) = ui.allocate_exact_size(Vec2::new(44.0, 38.0), Sense::click());
     if c_resp.hovered() {
         ui.painter()
@@ -434,8 +447,13 @@ fn draw_window_controls(ui: &mut Ui, ctx: &egui::Context, is_maximized: bool, p:
         [Pos2::new(c.x + 4.5, c.y - 4.5), Pos2::new(c.x - 4.5, c.y + 4.5)],
         cs,
     );
-    if c_resp.on_hover_text("Close").clicked() {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    let close_tip = if close_to_tray {
+        "Close to System Tray (keeps downloads active in background)"
+    } else {
+        "Close"
+    };
+    if c_resp.on_hover_text(close_tip).clicked() {
+        clicked_close = true;
     }
 
     let (m_rect, m_resp) = ui.allocate_exact_size(Vec2::new(44.0, 38.0), Sense::click());
@@ -487,6 +505,7 @@ fn draw_window_controls(ui: &mut Ui, ctx: &egui::Context, is_maximized: bool, p:
     if n_resp.on_hover_text("Minimize").clicked() {
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
     }
+    clicked_close
 }
 
 /// Slim Obsidian Studio Ghost Command Ribbon (`42px`).
@@ -975,6 +994,7 @@ pub fn render_sidebar(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
                 {
                     app.shell_registered = zipcat_sys::is_shell_extension_registered();
                     app.is_default_handler = zipcat_sys::is_default_archive_handler();
+                    app.dl_ui.magnet_registered = zipcat_sys::is_magnet_handler_registered();
                     app.settings_open = true;
                 }
                 ui.add_space(4.0);
@@ -1008,17 +1028,34 @@ pub fn render_statusbar(ui: &mut Ui, app: &ZipCatApp, p: &Palette) {
                 );
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 14.0;
-                    let vpn_col = if snap.vpn_status.is_protected() {
-                        GREEN
+                    if snap.mode.is_remote() {
+                        let r_col = if snap.remote_conn.is_connected() {
+                            theme::BLUE
+                        } else {
+                            WARN
+                        };
+                        ui.label(
+                            RichText::new(format!("Remote Mode · {}", snap.remote_conn.badge_text()))
+                                .size(11.4)
+                                .strong()
+                                .color(r_col),
+                        );
                     } else {
-                        WARN
-                    };
-                    ui.label(
-                        RichText::new(snap.vpn_status.toolbar_badge())
+                        let vpn_col = if snap.vpn_status.is_protected() {
+                            GREEN
+                        } else {
+                            WARN
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "Local Engine · {}",
+                                snap.vpn_status.toolbar_badge()
+                            ))
                             .size(11.4)
                             .strong()
                             .color(vpn_col),
-                    );
+                        );
+                    }
                     ui.label(
                         RichText::new(format!(
                             "{} tasks ({} active, {} seeding) · ⬇ {}/s · ⬆ {}/s",

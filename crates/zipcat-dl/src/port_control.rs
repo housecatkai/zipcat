@@ -22,7 +22,7 @@ use crate::metainfo::InfoHash;
 
 pub const DEFAULT_BT_LISTEN_PORT: u16 = 51413;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PortListenStatus {
     /// Listening and mapped externally via UPnP IGD.
     OpenUpnp,
@@ -31,6 +31,7 @@ pub enum PortListenStatus {
     /// Failed to bind the requested port (e.g. port already in use or bound VPN interface down).
     BindError,
     /// BitTorrent listener idle / stopped.
+    #[default]
     Offline,
 }
 

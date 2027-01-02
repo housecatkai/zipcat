@@ -25,9 +25,25 @@ use crate::error::{DlError, DlResult};
 pub const USER_AGENT: &str = concat!("ZipCat/", env!("CARGO_PKG_VERSION"), " (Windows; Rust)");
 
 static TLS_CONNECTOR: OnceLock<TlsConnector> = OnceLock::new();
+static INSECURE_TLS_CONNECTOR: OnceLock<TlsConnector> = OnceLock::new();
 
 #[allow(deprecated)]
-fn shared_tls_connector() -> TlsConnector {
+fn shared_tls_connector(accept_invalid_certs: bool) -> TlsConnector {
+    if accept_invalid_certs {
+        return INSECURE_TLS_CONNECTOR
+            .get_or_init(|| {
+                let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+                    rustls::crypto::ring::default_provider(),
+                ))
+                .with_safe_default_protocol_versions()
+                .expect("TLS 1.2/1.3 supported by ring")
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(NoCertificateVerification))
+                .with_no_client_auth();
+                TlsConnector::from(Arc::new(cfg))
+            })
+            .clone();
+    }
     TLS_CONNECTOR
         .get_or_init(|| {
             let root_store = RootCertStore {
@@ -43,6 +59,55 @@ fn shared_tls_connector() -> TlsConnector {
             TlsConnector::from(Arc::new(cfg))
         })
         .clone()
+}
+
+#[derive(Debug)]
+struct NoCertificateVerification;
+
+impl rustls::client::danger::ServerCertVerifier for NoCertificateVerification {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &rustls_pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls_pki_types::CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls_pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &rustls_pki_types::CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _message: &[u8],
+        _cert: &rustls_pki_types::CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        vec![
+            rustls::SignatureScheme::RSA_PKCS1_SHA256,
+            rustls::SignatureScheme::RSA_PKCS1_SHA384,
+            rustls::SignatureScheme::RSA_PKCS1_SHA512,
+            rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
+            rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
+            rustls::SignatureScheme::ECDSA_NISTP521_SHA512,
+            rustls::SignatureScheme::RSA_PSS_SHA256,
+            rustls::SignatureScheme::RSA_PSS_SHA384,
+            rustls::SignatureScheme::RSA_PSS_SHA512,
+            rustls::SignatureScheme::ED25519,
+        ]
+    }
 }
 
 /// Parsed HTTP/HTTPS URL components.
@@ -236,6 +301,9 @@ pub struct HttpRequestOptions {
     pub range: Option<(u64, Option<u64>)>,
     pub if_range: Option<String>,
     pub extra_headers: Vec<(String, String)>,
+    pub body: Option<Vec<u8>>,
+    pub accept_invalid_certs: bool,
+    pub allow_error_status: bool,
     pub local_bind_ip: Option<IpAddr>,
     pub connect_timeout: Duration,
 }
@@ -247,6 +315,9 @@ impl Default for HttpRequestOptions {
             range: None,
             if_range: None,
             extra_headers: Vec::new(),
+            body: None,
+            accept_invalid_certs: false,
+            allow_error_status: false,
             local_bind_ip: None,
             connect_timeout: Duration::from_secs(15),
         }
@@ -258,6 +329,7 @@ pub struct HttpResponse {
     pub status: u16,
     pub final_url: String,
     pub headers: HashMap<String, String>,
+    pub set_cookies: Vec<String>,
     pub content_length: Option<u64>,
     pub total_resource_size: Option<u64>,
     pub accepts_byte_ranges: bool,
@@ -424,7 +496,7 @@ pub async fn send_http_request(url: &str, opts: &HttpRequestOptions) -> DlResult
         let stream = if parsed.is_https {
             let server_name = ServerName::try_from(parsed.host.clone())
                 .map_err(|e| DlError::Tls(format!("Invalid TLS server name '{}': {e}", parsed.host)))?;
-            let connector = shared_tls_connector();
+            let connector = shared_tls_connector(opts.accept_invalid_certs);
             let tls = tokio::time::timeout(opts.connect_timeout, connector.connect(server_name, tcp))
                 .await
                 .map_err(|_| DlError::Tls(format!("TLS handshake timed out for {}", parsed.host)))?
@@ -472,10 +544,24 @@ pub async fn send_http_request(url: &str, opts: &HttpRequestOptions) -> DlResult
                 req.push_str(&format!("{clean_k}: {clean_v}\r\n"));
             }
         }
+        if let Some(ref body_bytes) = opts.body {
+            let has_cl = opts
+                .extra_headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("content-length"));
+            if !has_cl {
+                req.push_str(&format!("Content-Length: {}\r\n", body_bytes.len()));
+            }
+        }
         req.push_str("\r\n");
 
         let mut stream = stream;
         stream.write_all(req.as_bytes()).await?;
+        if let Some(ref body_bytes) = opts.body
+            && !body_bytes.is_empty()
+        {
+            stream.write_all(body_bytes).await?;
+        }
         stream.flush().await?;
 
         let mut reader = BufReader::with_capacity(64 * 1024, stream);
@@ -496,6 +582,7 @@ pub async fn send_http_request(url: &str, opts: &HttpRequestOptions) -> DlResult
         })?;
 
         let mut headers = HashMap::new();
+        let mut set_cookies = Vec::new();
         loop {
             let mut line = String::new();
             let read_n = reader.read_line(&mut line).await?;
@@ -503,7 +590,12 @@ pub async fn send_http_request(url: &str, opts: &HttpRequestOptions) -> DlResult
                 break;
             }
             if let Some((k, v)) = line.split_once(':') {
-                headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
+                let key_low = k.trim().to_ascii_lowercase();
+                let val_trim = v.trim().to_owned();
+                if key_low == "set-cookie" {
+                    set_cookies.push(val_trim.clone());
+                }
+                headers.insert(key_low, val_trim);
             }
             if headers.len() > 160 {
                 break;
@@ -520,7 +612,7 @@ pub async fn send_http_request(url: &str, opts: &HttpRequestOptions) -> DlResult
             continue;
         }
 
-        if status >= 400 {
+        if status >= 400 && !opts.allow_error_status {
             return Err(DlError::HttpStatus {
                 status,
                 message: if reason.is_empty() {
@@ -562,6 +654,7 @@ pub async fn send_http_request(url: &str, opts: &HttpRequestOptions) -> DlResult
             status,
             final_url: current_url,
             headers,
+            set_cookies,
             content_length,
             total_resource_size,
             accepts_byte_ranges,

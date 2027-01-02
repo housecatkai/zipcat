@@ -36,8 +36,8 @@ use zipcat_net::{
 };
 use zipcat_dl::{
     DEFAULT_BT_LISTEN_PORT, DEFAULT_HTTP_CHUNKS, DownloadEngineSettings, DownloadManager,
-    MagnetUri, ParsedLinkKind, PostDownloadAction, TorrentLaunchOptions, TorrentSource,
-    parse_links_from_text,
+    DownloaderMode, MagnetUri, ParsedLinkKind, PostDownloadAction, QbtAddTorrentPayload,
+    TorrentLaunchOptions, TorrentSource, parse_links_from_text,
 };
 use zipcat_vc::{
     CreateContainerOptions, VcEntry, VcManager, VcMountId, VcMountOptions, VcMountSummary,
@@ -51,7 +51,7 @@ use crate::downloads_ui::{
 use crate::theme::AppTheme;
 use crate::vc_modals_ui::{VcMkdirModalState, VcModalState, VcModalTab};
 
-const PREFS_SCHEMA_VERSION: u32 = 5;
+const PREFS_SCHEMA_VERSION: u32 = 6;
 
 /// User UI preferences persisted in `%LOCALAPPDATA%\ZipCat\preferences.json`.
 ///
@@ -71,6 +71,8 @@ pub struct UserPreferences {
     pub show_inspector: bool,
     pub dual_pane: bool,
     pub dismissed_default_app_prompt: bool,
+    pub close_to_tray: bool,
+    pub dl_mode: DownloaderMode,
     pub dl_http_chunks: usize,
     pub dl_global_down_kib: u64,
     pub dl_global_up_kib: u64,
@@ -98,6 +100,8 @@ impl Default for UserPreferences {
             show_inspector: false,
             dual_pane: false,
             dismissed_default_app_prompt: false,
+            close_to_tray: true,
+            dl_mode: DownloaderMode::LocalEngine,
             dl_http_chunks: DEFAULT_HTTP_CHUNKS,
             dl_global_down_kib: 0,
             dl_global_up_kib: 0,
@@ -139,6 +143,9 @@ impl UserPreferences {
         }
         if loaded.schema_version < 4 {
             loaded.concurrent_transfers = DEFAULT_CONCURRENT_TRANSFERS;
+        }
+        if loaded.schema_version < 6 {
+            loaded.close_to_tray = true;
         }
         loaded.concurrent_transfers = loaded.concurrent_transfers.clamp(1, 8);
         loaded.dl_http_chunks = loaded.dl_http_chunks.clamp(1, 32);
@@ -1666,6 +1673,9 @@ pub struct ZipCatApp {
     pub dl_ui: DownloadsUiState,
     pub downloads_view_active: bool,
     pub ipc_rx: Receiver<String>,
+    pub tray: zipcat_sys::SystemTrayController,
+    pub tray_rx: Receiver<zipcat_sys::TrayEvent>,
+    pub hidden_to_tray: bool,
 
     pub compress_modal: CompressModalState,
     pub extract_modal: ExtractModalState,
@@ -1713,8 +1723,15 @@ impl ZipCatApp {
             bound_vpn_adapter: prefs.dl_bound_vpn_adapter.clone(),
             default_seed_ratio: Some(1.0),
         });
+        dl.set_mode(prefs.dl_mode);
         let mut dl_ui = DownloadsUiState::default();
         dl_ui.link_modal.chunks_per_file = prefs.dl_http_chunks;
+
+        let (tray, tray_rx) = zipcat_sys::SystemTrayController::spawn(
+            crate::logo::rgba(32),
+            prefs.close_to_tray,
+            &format!("ZipCat v{} — Background Ready", env!("CARGO_PKG_VERSION")),
+        );
 
         let (ipc_tx, ipc_rx) = mpsc::channel::<String>();
         zipcat_sys::spawn_ipc_listener(move |payload| {
@@ -1751,6 +1768,9 @@ impl ZipCatApp {
             dl_ui,
             downloads_view_active: false,
             ipc_rx,
+            tray,
+            tray_rx,
+            hidden_to_tray: false,
             compress_modal: CompressModalState::default(),
             extract_modal: ExtractModalState::default(),
             encrypt_modal: EncryptModalState::default(),
@@ -3962,11 +3982,65 @@ impl ZipCatApp {
     }
 
     pub fn poll_background_tasks(&mut self, ctx: &eframe::egui::Context) {
-        // 0. Poll single-instance Named Pipe IPC for `magnet:?` links, download URLs, or `.torrent` files
+        // 0a. Poll Windows System Tray icon & menu events
+        while let Ok(tev) = self.tray_rx.try_recv() {
+            match tev {
+                zipcat_sys::TrayEvent::ShowMainWindow => {
+                    self.restore_from_system_tray(ctx);
+                }
+                zipcat_sys::TrayEvent::OpenDownloads => {
+                    self.downloads_view_active = true;
+                    self.restore_from_system_tray(ctx);
+                }
+                zipcat_sys::TrayEvent::ResumeAllDownloads => {
+                    self.dl.resume_all_local();
+                }
+                zipcat_sys::TrayEvent::PauseAllDownloads => {
+                    self.dl.pause_all_local();
+                }
+                zipcat_sys::TrayEvent::DismountAllVaults => {
+                    self.emergency_dismount_all_vc();
+                }
+                zipcat_sys::TrayEvent::QuitApp => {
+                    self.tray.mark_quit_requested();
+                    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
+                }
+            }
+            ctx.request_repaint();
+        }
+
+        // 0b. Poll single-instance Named Pipe IPC for `magnet:?` links, URLs, `.torrent` files, or tray wakeup
         while let Ok(payload) = self.ipc_rx.try_recv() {
-            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
-            self.handle_incoming_download_arg(payload);
+            self.restore_from_system_tray(ctx);
+            if payload == "__SHOW__" {
+                // Already restored window to foreground
+            } else if let Some(open_p) = payload.strip_prefix("__OPEN_PATH__:") {
+                self.downloads_view_active = false;
+                self.open_initial_path(PathBuf::from(open_p));
+            } else {
+                self.handle_incoming_download_arg(payload);
+            }
+            ctx.request_repaint();
+        }
+
+        // 0c. Keep System Tray hover tooltip updated with live download speeds
+        if self.prefs.close_to_tray {
+            let (act, seed, dn_bps, up_bps) = self.dl.local_background_summary();
+            let tip = if act > 0 || seed > 0 {
+                format!(
+                    "ZipCat — {act} downloading, {seed} seeding (⬇ {}/s · ⬆ {}/s)",
+                    format_bytes(dn_bps),
+                    format_bytes(up_bps)
+                )
+            } else {
+                format!("ZipCat v{} — Running in System Tray", env!("CARGO_PKG_VERSION"))
+            };
+            self.tray.update_tooltip(&tip);
+        }
+
+        // 0d. Surface any remote qBittorrent action feedback toast
+        if let Some(qbt_msg) = self.dl.qbt.take_action_notice() {
+            self.show_toast(qbt_msg);
             ctx.request_repaint();
         }
 
@@ -4930,8 +5004,46 @@ impl ZipCatApp {
     }
 
     // ========================================================================
-    // Downloads, Link Parser, BitTorrent & VPN Guard Actions
+    // Downloads, Link Parser, BitTorrent, Remote qBittorrent & System Tray
     // ========================================================================
+
+    pub fn hide_to_system_tray(&mut self, ctx: &eframe::egui::Context) {
+        self.hidden_to_tray = true;
+        if self.hwnd != 0 {
+            zipcat_sys::hide_window_to_tray(self.hwnd);
+        } else {
+            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(false));
+        }
+    }
+
+    pub fn restore_from_system_tray(&mut self, ctx: &eframe::egui::Context) {
+        self.hidden_to_tray = false;
+        if self.hwnd != 0 {
+            zipcat_sys::restore_window_from_tray(self.hwnd);
+        }
+        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+    }
+
+    pub fn set_downloader_mode(&mut self, mode: DownloaderMode) {
+        self.prefs.dl_mode = mode;
+        self.prefs.save();
+        self.dl.set_mode(mode);
+        self.dl_ui.selected_ids.clear();
+        self.dl_ui.focused_id = None;
+        if mode.is_remote() && self.dl.qbt.current_config().is_none() {
+            self.open_qbt_server_modal();
+        }
+    }
+
+    pub fn open_qbt_server_modal(&mut self) {
+        if let Some(cfg) = self.dl.qbt.current_config() {
+            self.dl_ui.qbt_modal.load_from(&cfg);
+        }
+        self.dl_ui.qbt_modal.error = None;
+        self.dl_ui.qbt_modal.open = true;
+    }
 
     pub fn open_link_grabber_modal(&mut self, prefill: Option<String>) {
         self.downloads_view_active = true;
@@ -4982,6 +5094,21 @@ impl ZipCatApp {
             .max(1024);
         let dn_kib = m.global_down_kib_input.trim().parse::<u64>().unwrap_or(0);
         let up_kib = m.global_up_kib_input.trim().parse::<u64>().unwrap_or(0);
+
+        if self.dl.mode().is_remote() {
+            self.dl.qbt.set_remote_preferences(
+                port,
+                m.upnp_enabled,
+                m.dht_enabled,
+                m.pex_enabled,
+                m.lsd_enabled,
+            );
+            self.dl.set_global_down_limit_kib(dn_kib);
+            self.dl.set_global_up_limit_kib(up_kib);
+            self.dl_ui.net_settings_modal.open = false;
+            return;
+        }
+
         let adapter_opt = (!m.selected_vpn_adapter.trim().is_empty())
             .then(|| m.selected_vpn_adapter.trim().to_owned());
 
@@ -5005,7 +5132,7 @@ impl ZipCatApp {
         self.dl.set_vpn_killswitch(m.vpn_killswitch, adapter_opt);
 
         self.dl_ui.net_settings_modal.open = false;
-        self.show_toast("Saved Download, BitTorrent & VPN Guard settings");
+        self.show_toast("Saved Local Download, BitTorrent & VPN Guard settings");
     }
 
     pub fn toggle_magnet_handler(&mut self, enable: bool) {
@@ -5109,6 +5236,29 @@ impl ZipCatApp {
             return;
         }
 
+        if self.dl.mode().is_remote() {
+            let remote_save = {
+                let s = self.dl_ui.link_modal.dest_dir.trim();
+                let local_def = default_downloads_folder().display().to_string();
+                (!s.is_empty() && s != local_def).then(|| s.to_owned())
+            };
+            let urls: Vec<String> = selected.iter().map(|c| c.url.clone()).collect();
+            self.dl.add_remote_qbittorrent(QbtAddTorrentPayload {
+                urls,
+                torrent_file: None,
+                save_path: remote_save,
+                paused: false,
+                sequential: false,
+                ratio_limit: None,
+                down_limit_kib: limit_kib,
+                up_limit_kib: 0,
+            });
+            self.dl_ui.link_modal.open = false;
+            self.dl_ui.link_modal.raw_text.clear();
+            self.dl_ui.link_modal.candidates.clear();
+            return;
+        }
+
         let single_sha = (selected.len() == 1)
             .then(|| self.dl_ui.link_modal.expected_sha256.trim().to_owned())
             .filter(|s| !s.is_empty());
@@ -5174,6 +5324,60 @@ impl ZipCatApp {
     }
 
     pub fn submit_add_torrent_modal(&mut self) {
+        let down_kib = self
+            .dl_ui
+            .torrent_modal
+            .down_limit_kib
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(0);
+        let up_kib = self
+            .dl_ui
+            .torrent_modal
+            .up_limit_kib
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(0);
+
+        // Remote qBittorrent Mode: upload `.torrent` file or magnet URI directly to the remote server!
+        if self.dl.mode().is_remote() {
+            let remote_save = {
+                let t = self.dl_ui.torrent_modal.save_dir.trim();
+                let local_def = default_downloads_folder().display().to_string();
+                (!t.is_empty() && t != local_def).then(|| t.to_owned())
+            };
+            let mut urls = Vec::new();
+            let mut torrent_file = None;
+            if let Some(ref raw_f) = self.dl_ui.torrent_modal.raw_torrent_file {
+                torrent_file = Some(raw_f.clone());
+            } else if let Some(ref mag) = self.dl_ui.torrent_modal.parsed_magnet {
+                urls.push(mag.to_uri_string());
+            } else if let Some(ref meta) = self.dl_ui.torrent_modal.loaded_metainfo {
+                urls.push(meta.to_magnet_uri());
+            } else {
+                self.dl_ui.torrent_modal.error =
+                    Some("Select a .torrent file or paste a magnet:? link.".into());
+                return;
+            }
+
+            self.dl.add_remote_qbittorrent(QbtAddTorrentPayload {
+                urls,
+                torrent_file,
+                save_path: remote_save,
+                paused: self.dl_ui.torrent_modal.start_paused,
+                sequential: self.dl_ui.torrent_modal.sequential,
+                ratio_limit: self.dl_ui.torrent_modal.selected_seed_ratio(),
+                down_limit_kib: down_kib,
+                up_limit_kib: up_kib,
+            });
+            self.dl_ui.torrent_modal.open = false;
+            self.dl_ui.torrent_modal.magnet_or_path_input.clear();
+            self.dl_ui.torrent_modal.loaded_metainfo = None;
+            self.dl_ui.torrent_modal.raw_torrent_file = None;
+            self.dl_ui.torrent_modal.parsed_magnet = None;
+            return;
+        }
+
         let save_dir = {
             let t = self.dl_ui.torrent_modal.save_dir.trim();
             if t.is_empty() {
@@ -5197,20 +5401,6 @@ impl ZipCatApp {
         };
 
         let title = source.initial_name();
-        let down_kib = self
-            .dl_ui
-            .torrent_modal
-            .down_limit_kib
-            .trim()
-            .parse::<u64>()
-            .unwrap_or(0);
-        let up_kib = self
-            .dl_ui
-            .torrent_modal
-            .up_limit_kib
-            .trim()
-            .parse::<u64>()
-            .unwrap_or(0);
         let post_action = self.dl_ui.torrent_modal.post_action;
 
         let opts = TorrentLaunchOptions {

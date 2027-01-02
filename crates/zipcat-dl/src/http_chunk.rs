@@ -585,6 +585,7 @@ async fn download_segment_with_retries(
             extra_headers: extra_headers.to_vec(),
             local_bind_ip,
             connect_timeout: Duration::from_secs(15),
+            ..Default::default()
         };
 
         match stream_segment_once(seg, url, &opts, file, throttle, live).await {

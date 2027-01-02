@@ -108,12 +108,26 @@ fn main() -> eframe::Result {
     install_panic_diagnostic_hook();
     let launch = parse_launch_args();
 
-    // If invoked by a browser `magnet:` click or `.torrent` association while ZipCat is already open,
-    // forward the URI/path over our per-user Named Pipe and exit immediately.
-    if let LaunchRequest::DownloadTarget(ref payload) = launch
-        && zipcat_sys::try_forward_to_running_instance(payload)
-    {
-        return Ok(());
+    // Single-instance handoff: if ZipCat is already running (including hidden in the System Tray),
+    // wake the running instance and forward any magnet link, URL, or archive path immediately.
+    match &launch {
+        LaunchRequest::DownloadTarget(payload) => {
+            if zipcat_sys::try_forward_to_running_instance(payload) {
+                return Ok(());
+            }
+        }
+        LaunchRequest::Normal(None) => {
+            if zipcat_sys::try_forward_to_running_instance("__SHOW__") {
+                return Ok(());
+            }
+        }
+        LaunchRequest::Normal(Some(path)) => {
+            let msg = format!("__OPEN_PATH__:{}", path.display());
+            if zipcat_sys::try_forward_to_running_instance(&msg) {
+                return Ok(());
+            }
+        }
+        LaunchRequest::ShellAction { .. } => {}
     }
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
@@ -138,9 +152,14 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             theme::install_windows_fonts(&cc.egui_ctx);
             let mut app = ZipCatApp::new(launch);
+            let ctx_wake = cc.egui_ctx.clone();
+            app.tray.set_wake_callback(move || {
+                ctx_wake.request_repaint();
+            });
             if let Some(raw) = try_install_hwnd_subclass(cc) {
                 app.hwnd = raw;
                 app.hwnd_subclassed = true;
+                app.tray.set_main_hwnd(raw);
             }
             app.prefs.theme.apply(&cc.egui_ctx);
             Ok(Box::new(app))
@@ -155,10 +174,20 @@ impl eframe::App for ZipCatApp {
         {
             self.hwnd = raw;
             self.hwnd_subclassed = true;
+            self.tray.set_main_hwnd(raw);
         }
 
         let ctx = ui.ctx().clone();
         self.poll_background_tasks(&ctx);
+
+        // System Tray background persistence: intercept OS window close (`Alt+F4` / taskbar close)
+        // when `close_to_tray` is enabled unless the user explicitly chose "Quit ZipCat" from the tray.
+        let close_requested = ctx.input(|i| i.viewport().close_requested());
+        if close_requested && self.prefs.close_to_tray && !self.tray.is_quit_requested() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.hide_to_system_tray(&ctx);
+            return;
+        }
 
         // Native window minimization/creation can momentarily yield a 0x0 client area;
         // defer layout until positive room is available so grid/table math never underflows.
@@ -426,6 +455,7 @@ impl eframe::App for ZipCatApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.tray.shutdown();
         self.vc.dismount_all();
         zipcat_sys::cleanup_stale_drag_temp_dirs();
     }

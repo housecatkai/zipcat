@@ -11,6 +11,7 @@ pub mod manager;
 pub mod metainfo;
 pub mod peer_wire;
 pub mod port_control;
+pub mod qbittorrent;
 pub mod swarm;
 pub mod throttle;
 pub mod tracker;
@@ -34,6 +35,11 @@ pub use metainfo::{
     FilePriority, InfoHash, MagnetUri, TorrentFileEntry, TorrentInfo, TorrentMetainfo,
 };
 pub use port_control::{DEFAULT_BT_LISTEN_PORT, PortController, PortListenStatus};
+pub use qbittorrent::{
+    DownloaderMode, QbtAddTorrentPayload, QbtConnectionState, QbtRemoteController, QbtServerConfig,
+    clear_saved_qbt_profile, load_qbt_profile_dpapi, normalize_qbt_base_url,
+    save_qbt_profile_dpapi,
+};
 pub use swarm::{
     PeerSnapshot, PieceVisualState, TorrentFileSnapshot, TorrentLaunchOptions, TorrentPhase,
     TorrentSession, TorrentSource,

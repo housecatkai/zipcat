@@ -14,7 +14,8 @@ use zipcat_core::{ArchiveFormat, CompressionLevel};
 use zipcat_core::fs_nav::format_bytes;
 use zipcat_dl::{
     DEFAULT_BT_LISTEN_PORT, DEFAULT_HTTP_CHUNKS, DownloadEngineSettings, DownloadManager,
-    DownloadStatus, HttpDownloadConfig, MagnetUri, PostDownloadAction, TorrentLaunchOptions,
+    DownloadStatus, DownloaderMode, HttpDownloadConfig, MagnetUri, PostDownloadAction,
+    QbtAddTorrentPayload, QbtConnectionState, QbtServerConfig, TorrentLaunchOptions,
     TorrentMetainfo, TorrentSource,
 };
 use zipcat_net::{
@@ -225,6 +226,23 @@ enum DlCommand {
     Magnet {
         #[arg(value_enum)]
         action: MagnetActionArg,
+    },
+    /// Remotely inspect or trigger downloads on an external qBittorrent WebUI server
+    Qbt {
+        /// qBittorrent WebUI URL (e.g. http://192.168.1.50:8080)
+        #[arg(long, default_value = "http://127.0.0.1:8080")]
+        server: String,
+        #[arg(short, long, default_value = "admin")]
+        username: String,
+        #[arg(short, long, default_value = "")]
+        password: String,
+        #[arg(long)]
+        insecure: bool,
+        /// Optional magnet:? URI, URL, or .torrent file path to add remotely (lists torrents if omitted)
+        #[arg(long)]
+        add: Option<String>,
+        #[arg(long)]
+        save_path: Option<String>,
     },
 }
 
@@ -1096,6 +1114,94 @@ fn run_dl_command(action: DlCommand) -> Result<()> {
                 println!("Unregistered ZipCat magnet: & .torrent associations.");
             }
         },
+        DlCommand::Qbt {
+            server,
+            username,
+            password,
+            insecure,
+            add,
+            save_path,
+        } => {
+            let mgr = DownloadManager::default();
+            mgr.set_mode(DownloaderMode::RemoteQbittorrent);
+            mgr.connect_remote_qbittorrent(QbtServerConfig {
+                base_url: server,
+                username,
+                password,
+                accept_invalid_certs: insecure,
+                remember_credentials: false,
+            });
+            for _ in 0..40 {
+                std::thread::sleep(Duration::from_millis(200));
+                match mgr.qbt.connection_state() {
+                    QbtConnectionState::Connected { .. } => break,
+                    QbtConnectionState::Error { endpoint, message } => {
+                        return Err(anyhow!("Failed to connect to {endpoint}: {message}"));
+                    }
+                    _ => {}
+                }
+            }
+            let snap = mgr.snapshot();
+            if !snap.remote_conn.is_connected() {
+                return Err(anyhow!("Timed out connecting to remote qBittorrent WebUI"));
+            }
+            println!("Connected: {}", snap.remote_conn.badge_text());
+
+            if let Some(target) = add {
+                let is_file = PathBuf::from(&target).is_file();
+                let payload = if is_file {
+                    let p = PathBuf::from(&target);
+                    let fname = p
+                        .file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "upload.torrent".into());
+                    let bytes = std::fs::read(&p)?;
+                    QbtAddTorrentPayload {
+                        urls: Vec::new(),
+                        torrent_file: Some((fname, bytes)),
+                        save_path,
+                        paused: false,
+                        sequential: false,
+                        ratio_limit: None,
+                        down_limit_kib: 0,
+                        up_limit_kib: 0,
+                    }
+                } else {
+                    QbtAddTorrentPayload {
+                        urls: vec![target.clone()],
+                        torrent_file: None,
+                        save_path,
+                        paused: false,
+                        sequential: false,
+                        ratio_limit: None,
+                        down_limit_kib: 0,
+                        up_limit_kib: 0,
+                    }
+                };
+                mgr.add_remote_qbittorrent(payload);
+                std::thread::sleep(Duration::from_millis(600));
+                println!("Triggered remote download on qBittorrent server: {target}");
+            } else {
+                println!(
+                    "Global Speed: ⬇ {}/s · ⬆ {}/s · DHT: {} nodes · {} torrent(s)",
+                    format_bytes(snap.global_down_bps),
+                    format_bytes(snap.global_up_bps),
+                    snap.dht_nodes,
+                    snap.rows.len()
+                );
+                for r in snap.rows {
+                    println!(
+                        "  {:>5.1}%  [{:<12}]  {:>10}  {}",
+                        r.progress * 100.0,
+                        r.status.label(),
+                        r.total_bytes
+                            .map(format_bytes)
+                            .unwrap_or_else(|| "—".into()),
+                        r.name
+                    );
+                }
+            }
+        }
         DlCommand::Parse { source, scrape } => {
             let mgr = DownloadManager::default();
             let payload = if scrape {
