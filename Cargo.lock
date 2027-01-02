@@ -5923,7 +5923,7 @@ dependencies = [
 
 [[package]]
 name = "zipcat-cli"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -5934,7 +5934,7 @@ dependencies = [
 
 [[package]]
 name = "zipcat-core"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "blake3",
  "crc32fast",
@@ -5955,7 +5955,7 @@ dependencies = [
 
 [[package]]
 name = "zipcat-gui"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "eframe",
  "egui_extras",
@@ -5971,7 +5971,7 @@ dependencies = [
 
 [[package]]
 name = "zipcat-net"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2 0.5.3",
@@ -5998,7 +5998,7 @@ dependencies = [
 
 [[package]]
 name = "zipcat-shell"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "windows-sys 0.59.0",
  "zipcat-sys",
@@ -6006,7 +6006,7 @@ dependencies = [
 
 [[package]]
 name = "zipcat-sys"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "windows-sys 0.59.0",
  "zeroize",

@@ -1,9 +1,7 @@
 //! Procedural anti-aliased SDF renderers for ZipCat's two product icons:
-//! 1. `rgba(size)` / `ico()` — Main **ZipCat** application icon (cat + zipper arc).
+//! 1. `rgba(size)` / `ico()` — Main **ZipCat** application icon (Housecat face on a Zipped Folder).
 //! 2. `archive_rgba(size)` / `archive_ico()` — Custom **Zipped Folder** filetype icon
 //!    displayed in Windows Explorer whenever ZipCat is the default archive handler.
-
-use std::f32::consts::PI;
 
 const BG_TOP: [f32; 3] = [0x29 as f32 / 255.0, 0x2e as f32 / 255.0, 0x45 as f32 / 255.0];
 const BG_BOTTOM: [f32; 3] = [0x14 as f32 / 255.0, 0x17 as f32 / 255.0, 0x26 as f32 / 255.0];
@@ -13,6 +11,7 @@ const ORANGE_DEEP: [f32; 3] = [0xb8 as f32 / 255.0, 0x4d as f32 / 255.0, 0x11 as
 const EYE_GREEN: [f32; 3] = [0x4f as f32 / 255.0, 0xc7 as f32 / 255.0, 0x78 as f32 / 255.0];
 const PUPIL_DARK: [f32; 3] = [0x14 as f32 / 255.0, 0x17 as f32 / 255.0, 0x26 as f32 / 255.0];
 
+// Housecat face geometry (same proportions as the Housecat mascot, scaled cleanly onto the folder pocket)
 const HEAD_CENTER: (f32, f32) = (0.50, 0.558);
 const HEAD_RX: f32 = 0.289;
 const HEAD_RY: f32 = 0.238;
@@ -29,12 +28,6 @@ const PUPIL_RX: f32 = 0.020;
 const PUPIL_RY: f32 = 0.043;
 
 const NOSE_TRI: [(f32, f32); 3] = [(0.457, 0.621), (0.543, 0.621), (0.500, 0.680)];
-
-const ARC_CENTER: (f32, f32) = (0.50, 0.545);
-const ARC_RADIUS: f32 = 0.371;
-const ARC_RING: f32 = 0.055;
-const ARC_START_DEG: f32 = -140.0;
-const ARC_SPAN_DEG: f32 = 100.0;
 
 fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t)
@@ -90,78 +83,111 @@ fn triangle(x: f32, y: f32, pts: [(f32, f32); 3]) -> f32 {
     if inside { -d2.sqrt() } else { d2.sqrt() }
 }
 
-fn lower_arc_position(dx: f32, dy: f32) -> Option<f32> {
-    let deg = (-dy).atan2(dx).to_degrees();
-    let along = (deg - ARC_START_DEG).rem_euclid(360.0);
-    (along <= ARC_SPAN_DEG).then_some(along / ARC_SPAN_DEG)
-}
-
-/// Unpremultiplied RGBA buffer of the main ZipCat application icon at `size` x `size`.
+/// Unpremultiplied RGBA buffer of the main **ZipCat** application icon at `size` x `size`:
+/// Housecat's signature cat face placed cleanly on a sleek Housecat Orange & Obsidian zipped folder
+/// with a horizontal metallic zipper seam and orange zipper pull-tab clasp — immediately distinct
+/// from TaskCat in the Windows taskbar, Start Menu, and Desktop.
 pub fn rgba(size: u32) -> Vec<u8> {
     let px = 1.0 / size as f32;
     let mut out = Vec::with_capacity((size * size * 4) as usize);
+
+    const TRACK_DARK: [f32; 3] = [0x0d as f32 / 255.0, 0x0f as f32 / 255.0, 0x18 as f32 / 255.0];
+    const TOOTH_LIGHT: [f32; 3] = [0xe4 as f32 / 255.0, 0xe8 as f32 / 255.0, 0xf2 as f32 / 255.0];
+
+    // Cat face transform: centered slightly left of the right-side zipper pull on the front pocket
+    const CAT_SCALE: f32 = 0.68;
+    const CAT_OX: f32 = 0.455;
+    const CAT_OY: f32 = 0.640;
+    let cat_px = px / CAT_SCALE;
 
     for row in 0..size {
         for col in 0..size {
             let x = (col as f32 + 0.5) * px;
             let y = (row as f32 + 0.5) * px;
 
-            let tile = cover(rounded_rect(x, y, 0.5, 0.5, 0.5, 0.5, 0.219), px);
-            let mut color = mix(BG_TOP, BG_BOTTOM, y);
+            // 1. Zipped folder back plate + top-left tab
+            let back_body = rounded_rect(x, y, 0.50, 0.52, 0.45, 0.35, 0.080);
+            let back_tab = rounded_rect(x, y, 0.255, 0.21, 0.195, 0.105, 0.055);
+            let back_d = back_body.min(back_tab);
 
-            let (adx, ady) = (x - ARC_CENTER.0, y - ARC_CENTER.1);
-            if let Some(t) = lower_arc_position(adx, ady) {
-                let teeth = 7.0;
-                let phase = (t * teeth).fract();
-                if phase < 0.62 {
-                    let adist = (adx * adx + ady * ady).sqrt();
-                    let ring = (adist - ARC_RADIUS).abs() - ARC_RING * 0.48;
-                    let c = cover(ring, px);
-                    if c > 0.0 {
-                        let lit = mix(EYE_GREEN, ORANGE, t);
-                        color = mix(color, lit, c);
-                    }
-                }
-            } else {
-                for end_t in [0.0_f32, 1.0_f32] {
-                    let a = (ARC_START_DEG + ARC_SPAN_DEG * end_t) * PI / 180.0;
-                    let cx = ARC_CENTER.0 + a.cos() * ARC_RADIUS;
-                    let cy = ARC_CENTER.1 - a.sin() * ARC_RADIUS;
-                    let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() - ARC_RING * 0.48;
-                    let c = cover(d, px);
-                    if c > 0.0 {
-                        let lit = mix(EYE_GREEN, ORANGE, end_t);
-                        color = mix(color, lit, c);
-                    }
-                }
+            // 2. Obsidian front folder pocket
+            let front_d = rounded_rect(x, y, 0.50, 0.605, 0.45, 0.295, 0.082);
+
+            let union_d = back_d.min(front_d);
+            let alpha = cover(union_d, px);
+            if alpha <= 0.0 {
+                out.extend([0, 0, 0, 0]);
+                continue;
             }
 
-            let head = ellipse(x, y, HEAD_CENTER, HEAD_RX, HEAD_RY);
-            let ears = triangle(x, y, LEFT_EAR).min(triangle(x, y, RIGHT_EAR)) - 0.017;
-            color = mix(color, CAT_FILL, cover(head.min(ears), px));
+            // Warm Housecat Orange gradient on back folder plate & tab
+            let back_t = ((y - 0.10) / 0.50).clamp(0.0, 1.0);
+            let mut color = mix(ORANGE, ORANGE_DEEP, back_t);
 
-            let inner =
-                triangle(x, y, LEFT_INNER_EAR).min(triangle(x, y, RIGHT_INNER_EAR)) - 0.008;
-            color = mix(color, ORANGE, cover(inner, px));
+            // Crisp white document edge peeking above the front pocket
+            let paper_d = rounded_rect(x, y, 0.535, 0.295, 0.355, 0.062, 0.024);
+            color = mix(color, CAT_FILL, cover(paper_d, px) * 0.94);
 
-            let le = ((x - LEFT_EYE.0).powi(2) + (y - LEFT_EYE.1).powi(2)).sqrt() - EYE_R;
-            let re = ((x - RIGHT_EYE.0).powi(2) + (y - RIGHT_EYE.1).powi(2)).sqrt() - EYE_R;
-            color = mix(color, EYE_GREEN, cover(le.min(re), px));
+            // Front Obsidian-slate pocket
+            let front_cov = cover(front_d, px);
+            if front_cov > 0.0 {
+                let ft = ((y - 0.31) / 0.59).clamp(0.0, 1.0);
+                let mut front_col = mix(BG_TOP, BG_BOTTOM, ft);
 
-            let lp = ellipse(x, y, LEFT_EYE, PUPIL_RX, PUPIL_RY);
-            let rp = ellipse(x, y, RIGHT_EYE, PUPIL_RX, PUPIL_RY);
-            color = mix(color, PUPIL_DARK, cover(lp.min(rp), px));
+                // Horizontal recessed zipper channel along the top lip of the front pocket
+                let track_d = rounded_rect(x, y, 0.50, 0.355, 0.44, 0.038, 0.014);
+                let track_cov = cover(track_d, px);
+                if track_cov > 0.0 {
+                    front_col = mix(front_col, TRACK_DARK, track_cov * 0.95);
+                    if (0.09..=0.80).contains(&x) {
+                        let step = 0.048;
+                        let idx = ((x - 0.09) / step).floor() as i32;
+                        let tooth_cx = 0.09 + (idx as f32 + 0.5) * step;
+                        let tooth_cy = if idx % 2 == 0 { 0.343 } else { 0.367 };
+                        let tooth_d = rounded_rect(x, y, tooth_cx, tooth_cy, 0.015, 0.016, 0.005);
+                        front_col = mix(front_col, TOOTH_LIGHT, cover(tooth_d, px) * 0.94);
+                    }
+                }
 
-            let nose = triangle(x, y, NOSE_TRI) - 0.008;
-            color = mix(color, ORANGE, cover(nose, px));
+                // Zipper slider & hanging orange pull-tab clasp on the right end of the zipper
+                let slider_d = rounded_rect(x, y, 0.835, 0.358, 0.044, 0.040, 0.016);
+                front_col = mix(front_col, CAT_FILL, cover(slider_d, px));
 
-            let pull = rounded_rect(x, y, 0.50, 0.718, 0.024, 0.032, 0.014);
-            color = mix(color, ORANGE, cover(pull, px));
-            let pull_hole = ((x - 0.50).powi(2) + (y - 0.726).powi(2)).sqrt() - 0.010;
-            color = mix(color, PUPIL_DARK, cover(pull_hole, px));
+                let pull_d = rounded_rect(x, y, 0.835, 0.455, 0.034, 0.064, 0.018);
+                front_col = mix(front_col, ORANGE, cover(pull_d, px));
+
+                let hole_d = ((x - 0.835).powi(2) + (y - 0.474).powi(2)).sqrt() - 0.014;
+                front_col = mix(front_col, TRACK_DARK, cover(hole_d, px));
+
+                // Signature Housecat face rendered onto the Obsidian front folder pocket
+                let cx = (x - CAT_OX) / CAT_SCALE + 0.50;
+                let cy = (y - CAT_OY) / CAT_SCALE + 0.558;
+
+                let head = ellipse(cx, cy, HEAD_CENTER, HEAD_RX, HEAD_RY);
+                let ears = triangle(cx, cy, LEFT_EAR).min(triangle(cx, cy, RIGHT_EAR)) - 0.017;
+                front_col = mix(front_col, CAT_FILL, cover(head.min(ears), cat_px));
+
+                let inner = triangle(cx, cy, LEFT_INNER_EAR)
+                    .min(triangle(cx, cy, RIGHT_INNER_EAR))
+                    - 0.008;
+                front_col = mix(front_col, ORANGE, cover(inner, cat_px));
+
+                let le = ((cx - LEFT_EYE.0).powi(2) + (cy - LEFT_EYE.1).powi(2)).sqrt() - EYE_R;
+                let re = ((cx - RIGHT_EYE.0).powi(2) + (cy - RIGHT_EYE.1).powi(2)).sqrt() - EYE_R;
+                front_col = mix(front_col, EYE_GREEN, cover(le.min(re), cat_px));
+
+                let lp = ellipse(cx, cy, LEFT_EYE, PUPIL_RX, PUPIL_RY);
+                let rp = ellipse(cx, cy, RIGHT_EYE, PUPIL_RX, PUPIL_RY);
+                front_col = mix(front_col, PUPIL_DARK, cover(lp.min(rp), cat_px));
+
+                let nose = triangle(cx, cy, NOSE_TRI) - 0.008;
+                front_col = mix(front_col, ORANGE, cover(nose, cat_px));
+
+                color = mix(color, front_col, front_cov);
+            }
 
             out.extend(color.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8));
-            out.push((tile * 255.0).round() as u8);
+            out.push((alpha * 255.0).round() as u8);
         }
     }
     out

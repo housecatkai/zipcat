@@ -1,26 +1,61 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
   <defs>
-    <linearGradient id="zc-bg" x1="0" y1="0" x2="0" y2="1">
+    <linearGradient id="zc-folder-back" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f97316"/>
+      <stop offset="1" stop-color="#b84d11"/>
+    </linearGradient>
+    <linearGradient id="zc-folder-front" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#292e45"/>
       <stop offset="1" stop-color="#141726"/>
     </linearGradient>
-    <linearGradient id="zc-zip" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#4fc778"/>
-      <stop offset="1" stop-color="#f97316"/>
-    </linearGradient>
   </defs>
-  <rect width="256" height="256" rx="56" fill="url(#zc-bg)"/>
-  <path d="M 55 202 A 95 95 0 0 0 201 202" fill="none" stroke="url(#zc-zip)" stroke-width="14" stroke-linecap="round" stroke-dasharray="12 10"/>
-  <polygon points="59,133 61,54 113,92" fill="#f2f5fa" stroke="#f2f5fa" stroke-width="9" stroke-linejoin="round"/>
-  <polygon points="197,133 195,54 143,92" fill="#f2f5fa" stroke="#f2f5fa" stroke-width="9" stroke-linejoin="round"/>
-  <ellipse cx="128" cy="143" rx="74" ry="61" fill="#f2f5fa"/>
-  <polygon points="69,120 72,72 102,97" fill="#f97316" stroke="#f97316" stroke-width="4" stroke-linejoin="round"/>
-  <polygon points="187,120 184,72 154,97" fill="#f97316" stroke="#f97316" stroke-width="4" stroke-linejoin="round"/>
-  <circle cx="100" cy="138" r="15.5" fill="#4fc778"/>
-  <circle cx="156" cy="138" r="15.5" fill="#4fc778"/>
-  <ellipse cx="100" cy="138" rx="5" ry="11" fill="#141726"/>
-  <ellipse cx="156" cy="138" rx="5" ry="11" fill="#141726"/>
-  <polygon points="117,159 139,159 128,174" fill="#f97316" stroke="#f97316" stroke-width="4" stroke-linejoin="round"/>
-  <rect x="122" y="176" width="12" height="16" rx="4" fill="#f97316"/>
-  <circle cx="128" cy="186" r="2.6" fill="#141726"/>
+
+  <!-- Zipped Folder Back Plate + Top-Left Tab -->
+  <rect x="15" y="27" width="100" height="54" rx="14" fill="url(#zc-folder-back)"/>
+  <rect x="13" y="44" width="230" height="179" rx="20" fill="url(#zc-folder-back)"/>
+
+  <!-- Crisp White Document Edge Peeking Inside -->
+  <rect x="46" y="60" width="182" height="32" rx="6" fill="#f2f5fa" opacity="0.94"/>
+
+  <!-- Obsidian Front Folder Pocket -->
+  <rect x="13" y="79" width="230" height="151" rx="21" fill="url(#zc-folder-front)"/>
+
+  <!-- Horizontal Recessed Zipper Channel + Interlocking Metallic Teeth -->
+  <rect x="16" y="81" width="224" height="20" rx="4" fill="#0d0f18"/>
+  <g fill="#e4e8f2">
+    <rect x="26" y="84" width="8" height="8" rx="1.5"/>
+    <rect x="38" y="90" width="8" height="8" rx="1.5"/>
+    <rect x="50" y="84" width="8" height="8" rx="1.5"/>
+    <rect x="62" y="90" width="8" height="8" rx="1.5"/>
+    <rect x="74" y="84" width="8" height="8" rx="1.5"/>
+    <rect x="86" y="90" width="8" height="8" rx="1.5"/>
+    <rect x="98" y="84" width="8" height="8" rx="1.5"/>
+    <rect x="110" y="90" width="8" height="8" rx="1.5"/>
+    <rect x="122" y="84" width="8" height="8" rx="1.5"/>
+    <rect x="134" y="90" width="8" height="8" rx="1.5"/>
+    <rect x="146" y="84" width="8" height="8" rx="1.5"/>
+    <rect x="158" y="90" width="8" height="8" rx="1.5"/>
+    <rect x="170" y="84" width="8" height="8" rx="1.5"/>
+    <rect x="182" y="90" width="8" height="8" rx="1.5"/>
+    <rect x="194" y="84" width="8" height="8" rx="1.5"/>
+  </g>
+
+  <!-- Zipper Slider & Hanging Housecat Orange Pull-Tab Clasp -->
+  <rect x="202" y="81" width="23" height="21" rx="5" fill="#f2f5fa"/>
+  <rect x="205" y="100" width="17" height="33" rx="5" fill="#f97316"/>
+  <circle cx="213.5" cy="121.5" r="3.6" fill="#0d0f18"/>
+
+  <!-- Signature Housecat Face on the Obsidian Folder Pocket -->
+  <g transform="translate(116.5, 164) scale(0.68) translate(-128, -143)">
+    <polygon points="59,133 61,54 113,92" fill="#f2f5fa" stroke="#f2f5fa" stroke-width="9" stroke-linejoin="round"/>
+    <polygon points="197,133 195,54 143,92" fill="#f2f5fa" stroke="#f2f5fa" stroke-width="9" stroke-linejoin="round"/>
+    <ellipse cx="128" cy="143" rx="74" ry="61" fill="#f2f5fa"/>
+    <polygon points="69,120 72,72 102,97" fill="#f97316" stroke="#f97316" stroke-width="4" stroke-linejoin="round"/>
+    <polygon points="187,120 184,72 154,97" fill="#f97316" stroke="#f97316" stroke-width="4" stroke-linejoin="round"/>
+    <circle cx="100" cy="138" r="15.5" fill="#4fc778"/>
+    <circle cx="156" cy="138" r="15.5" fill="#4fc778"/>
+    <ellipse cx="100" cy="138" rx="5" ry="11" fill="#141726"/>
+    <ellipse cx="156" cy="138" rx="5" ry="11" fill="#141726"/>
+    <polygon points="117,159 139,159 128,174" fill="#f97316" stroke="#f97316" stroke-width="4" stroke-linejoin="round"/>
+  </g>
 </svg>

@@ -2,6 +2,11 @@
 
 All notable changes to **ZipCat** will be documented in this file.
 
+## [1.3.2]
+
+### Changed
+- **Distinctive ZipCat App Icon (Housecat Face on a Zipped Folder)**: Redesigned ZipCat's main application icon (`assets/zipcat.ico`, `assets/logo.svg`, and in-app titlebar/window icon) so the signature Housecat face sits on a warm Housecat Orange & Obsidian zipped folder with interlocking metallic zipper teeth and a hanging orange pull-tab clasp—visually unmistakable from TaskCat in the Windows taskbar, Start Menu, Desktop, and GitHub README.
+
 ## [1.3.1]
 
 ### Fixed
