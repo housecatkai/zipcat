@@ -2,6 +2,12 @@
 
 All notable changes to **ZipCat** will be documented in this file.
 
+## [1.4.3]
+
+### Added
+- **Active-Pane Glow & Instant Pane Focus in Dual-Pane Mode**: Clicking anywhere inside a pane (an item, empty table space, header, or address bar) immediately activates that pane and highlights it with a subtle warm Housecat Orange outer glow (`1.25 px` border + soft shadow) so the active working pane is unmistakable at a glance.
+- **Dynamic Active-Pane Targeting for Sidebar Places & Drives**: The sidebar's **PLACES & DRIVES** section dynamically follows whichever pane is actively selected (showing a live `LEFT` / `RIGHT` badge in Dual-Pane mode and explicit hover hints), navigating only that selected pane instead of defaulting to the opposite pane.
+
 ## [1.4.2]
 
 ### Added

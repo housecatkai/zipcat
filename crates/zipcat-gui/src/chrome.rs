@@ -805,9 +805,27 @@ pub fn render_sidebar(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
                             .strong()
                             .color(p.text_weak),
                     );
+                    if app.prefs.dual_pane {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let target_tag = if app.secondary_focused { "LEFT" } else { "RIGHT" };
+                            egui::Frame::new()
+                                .fill(ACCENT.gamma_multiply(0.16))
+                                .corner_radius(CornerRadius::same(3))
+                                .inner_margin(Margin::symmetric(5, 1))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(target_tag)
+                                            .size(9.5)
+                                            .strong()
+                                            .color(p.accent_text),
+                                    );
+                                });
+                        });
+                    }
                 });
             }
 
+            let target_is_secondary = app.prefs.dual_pane && app.secondary_focused;
             let cur_local_dir = match &app.active_pane().location {
                 PaneLocation::Local { dir, .. } => Some(dir.clone()),
                 _ => None,
@@ -822,7 +840,7 @@ pub fn render_sidebar(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
                     PinnedKind::Desktop => icon::DESKTOP,
                     PinnedKind::Home => icon::HOME,
                 };
-                if theme::sidebar_nav_item(
+                let resp = theme::sidebar_nav_item(
                     ui,
                     is_here,
                     collapsed,
@@ -830,10 +848,23 @@ pub fn render_sidebar(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
                     theme::BLUE,
                     place.label,
                     p,
-                )
-                .clicked()
-                {
-                    app.active_pane_mut().navigate_local(place.path.clone(), true);
+                );
+                let resp = if app.prefs.dual_pane {
+                    resp.on_hover_text(format!(
+                        "Open {} in {} pane",
+                        place.label,
+                        if target_is_secondary { "Left" } else { "Right" }
+                    ))
+                } else {
+                    resp
+                };
+                if resp.clicked() {
+                    if target_is_secondary {
+                        app.secondary_pane.navigate_local(place.path.clone(), true);
+                    } else {
+                        let idx = app.active_tab_index();
+                        app.tabs[idx].navigate_local(place.path.clone(), true);
+                    }
                     app.sync_inspector();
                 }
             }
@@ -849,8 +880,7 @@ pub fn render_sidebar(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
                 if theme::sidebar_nav_item(ui, is_here, collapsed, icon::LOCK, PURPLE, &label, p)
                     .clicked()
                 {
-                    let is_sec = app.prefs.dual_pane && app.secondary_focused;
-                    app.open_mounted_vc_in_pane(m.id, is_sec);
+                    app.open_mounted_vc_in_pane(m.id, target_is_secondary);
                 }
             }
 
@@ -861,7 +891,7 @@ pub fn render_sidebar(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
                     "Local Disk ({})",
                     drive.display().to_string().trim_end_matches('\\')
                 );
-                if theme::sidebar_nav_item(
+                let resp = theme::sidebar_nav_item(
                     ui,
                     is_here,
                     collapsed,
@@ -869,10 +899,22 @@ pub fn render_sidebar(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
                     p.text_secondary,
                     &label,
                     p,
-                )
-                .clicked()
-                {
-                    app.active_pane_mut().navigate_local(drive.clone(), true);
+                );
+                let resp = if app.prefs.dual_pane {
+                    resp.on_hover_text(format!(
+                        "Open {label} in {} pane",
+                        if target_is_secondary { "Left" } else { "Right" }
+                    ))
+                } else {
+                    resp
+                };
+                if resp.clicked() {
+                    if target_is_secondary {
+                        app.secondary_pane.navigate_local(drive.clone(), true);
+                    } else {
+                        let idx = app.active_tab_index();
+                        app.tabs[idx].navigate_local(drive.clone(), true);
+                    }
                     app.sync_inspector();
                 }
             }

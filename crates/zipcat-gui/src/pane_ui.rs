@@ -197,6 +197,23 @@ pub fn render_workspace(ui: &mut Ui, app: &mut ZipCatApp, p: &Palette) {
                     apply_pane_action(app, false, act, &ctx);
                 }
 
+                // Activate whichever pane the user clicks anywhere inside (blank table space,
+                // header, address bar, or any item) so the subtle active-pane glow and sidebar
+                // Places & Drives always track the user's selected pane immediately.
+                if let Some(pt) = ctx.input(|i| {
+                    (i.pointer.primary_pressed() || i.pointer.secondary_pressed())
+                        .then(|| i.pointer.interact_pos())
+                        .flatten()
+                }) {
+                    if left_rect.contains(pt) && !app.secondary_focused {
+                        app.secondary_focused = true;
+                        app.sync_inspector();
+                    } else if right_rect.contains(pt) && app.secondary_focused {
+                        app.secondary_focused = false;
+                        app.sync_inspector();
+                    }
+                }
+
                 // Active Dual-Pane Drag-to-Copy overlay & drop target handling
                 if let Some(drag) = app.internal_drag.clone() {
                     let mouse_down = zipcat_sys::is_primary_mouse_down();
@@ -872,15 +889,26 @@ fn render_single_pane(
     p: &Palette,
     actions: &mut Vec<PaneAction>,
 ) {
-    let border_col = if is_focused_pane {
-        p.border_ctrl
+    let (pane_stroke, pane_shadow) = if is_dual_pane_mode && is_focused_pane {
+        (
+            Stroke::new(1.25_f32, ACCENT.gamma_multiply(0.75)),
+            egui::Shadow {
+                offset: [0, 0],
+                blur: 14,
+                spread: 1,
+                color: ACCENT.gamma_multiply(0.26),
+            },
+        )
+    } else if is_focused_pane {
+        (Stroke::new(1.0_f32, p.border_ctrl), egui::Shadow::NONE)
     } else {
-        p.border_surf
+        (Stroke::new(1.0_f32, p.border_surf), egui::Shadow::NONE)
     };
 
     egui::Frame::new()
         .fill(p.window_bg)
-        .stroke(Stroke::new(1.0_f32, border_col))
+        .stroke(pane_stroke)
+        .shadow(pane_shadow)
         .corner_radius(theme::SURFACE_RADIUS)
         .inner_margin(Margin::ZERO)
         .show(ui, |ui| {
