@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use zipcat_core::archive::{
-    CreateOptions, ExtractOptions, add_paths_to_archive, create_archive_with_progress,
-    delete_entries, extract_archive_with_options, list_archive, num_threads, read_entry_preview,
-    reencrypt_archive, test_archive_with_progress,
+    CreateOptions, ExtractOptions, add_paths_to_archive, collect_drag_descriptors,
+    create_archive_with_progress, delete_entries, extract_archive_with_options, list_archive,
+    num_threads, read_entry_preview, reencrypt_archive, test_archive_with_progress,
 };
 use zipcat_core::crypto::{EncryptOptions, FileHashes, Passphrase, hash_file};
 use zipcat_core::fs_nav::{
@@ -1398,12 +1398,17 @@ pub struct ZipCatApp {
     pub job: Option<RunningJob>,
     pub toast: Option<Toast>,
 
+    pub pending_outbound_drag: Option<zipcat_sys::OutboundDragSource>,
+    pub suppress_self_drop_until: Option<Instant>,
+
     pub update_rx: Option<Receiver<UpdateEvent>>,
     pub update_banner: Option<String>,
 }
 
 impl ZipCatApp {
     pub fn new(launch: LaunchRequest) -> Self {
+        // Sweep any leftover ephemeral drag-out staging folders from prior sessions
+        zipcat_sys::cleanup_stale_drag_temp_dirs();
         let prefs = UserPreferences::load();
         let start_dir = default_start_dir();
         let secondary_dir = user_pinned_folders()
@@ -1445,6 +1450,8 @@ impl ZipCatApp {
             settings_open: false,
             job: None,
             toast: None,
+            pending_outbound_drag: None,
+            suppress_self_drop_until: None,
             update_rx: Some(spawn_auto_update(env!("CARGO_PKG_VERSION"))),
             update_banner: None,
         };
@@ -2322,6 +2329,7 @@ impl ZipCatApp {
             overwrite: OverwriteMode::Overwrite,
             preserve_motw: self.prefs.preserve_motw,
             selected_paths: None,
+            strip_prefix: None,
         };
         let threads = self.prefs.default_threads;
         let tracker = ProgressTracker::new();
@@ -2875,6 +2883,7 @@ impl ZipCatApp {
             overwrite: self.extract_modal.overwrite,
             preserve_motw: self.extract_modal.preserve_motw,
             selected_paths,
+            strip_prefix: None,
         };
         let open_after = self.extract_modal.open_folder_after;
         let threads = self.prefs.default_threads;
@@ -3089,6 +3098,189 @@ impl ZipCatApp {
             tracker,
             rx,
         });
+    }
+
+    /// Prepare an outbound OLE drag payload from a Local, Archive, or Remote pane so the user
+    /// can drag directly into Windows Explorer or external applications.
+    pub fn prepare_outbound_drag(&mut self, pane_is_secondary: bool, dragged_name: &str) {
+        if self.pending_outbound_drag.is_some() {
+            return;
+        }
+        let tab_idx = self.active_tab_index();
+        let pane = if pane_is_secondary {
+            &self.secondary_pane
+        } else {
+            &self.tabs[tab_idx]
+        };
+
+        match &pane.location {
+            PaneLocation::Local { items, .. } => {
+                let paths = if pane.checked.contains(dragged_name) {
+                    pane.selected_local_paths()
+                } else {
+                    items
+                        .iter()
+                        .find(|i| i.name == dragged_name)
+                        .map(|i| vec![i.path.clone()])
+                        .unwrap_or_default()
+                };
+                if !paths.is_empty() {
+                    self.pending_outbound_drag = Some(zipcat_sys::OutboundDragSource::LocalPaths(paths));
+                }
+            }
+            PaneLocation::Archive {
+                archive_path,
+                summary,
+                tree,
+                subpath,
+                passphrase,
+            } => {
+                let list = tree.list_dir(subpath);
+                let (selected_paths, top_level_names): (Vec<String>, Vec<String>) =
+                    if pane.checked.contains(dragged_name) {
+                        let matched: Vec<_> = list
+                            .iter()
+                            .filter(|i| pane.checked.contains(&i.name))
+                            .collect();
+                        (
+                            matched.iter().map(|i| i.full_path.clone()).collect(),
+                            matched.iter().map(|i| i.name.clone()).collect(),
+                        )
+                    } else if let Some(item) = list.iter().find(|i| i.name == dragged_name) {
+                        (vec![item.full_path.clone()], vec![item.name.clone()])
+                    } else {
+                        (Vec::new(), Vec::new())
+                    };
+                if selected_paths.is_empty() {
+                    return;
+                }
+
+                let raw_descs = collect_drag_descriptors(summary, &selected_paths, subpath);
+                if raw_descs.is_empty() {
+                    return;
+                }
+                let descriptors: Vec<zipcat_sys::VirtualDragItem> = raw_descs
+                    .into_iter()
+                    .map(|(relative_path, is_dir, size)| zipcat_sys::VirtualDragItem {
+                        relative_path,
+                        is_dir,
+                        size,
+                    })
+                    .collect();
+
+                let arch = archive_path.clone();
+                let pw = passphrase.clone();
+                let sel = selected_paths;
+                let strip = (!subpath.is_empty()).then(|| subpath.clone());
+                let preserve_motw = self.prefs.preserve_motw;
+
+                let materializer: zipcat_sys::drag_out::DragMaterializer = Arc::new(move || {
+                    let staging = zipcat_sys::create_ephemeral_drag_dir()
+                        .map_err(|e| format!("Failed to create drag staging dir: {e}"))?;
+                    let opts = ExtractOptions {
+                        overwrite: OverwriteMode::Overwrite,
+                        preserve_motw,
+                        selected_paths: Some(sel.clone()),
+                        strip_prefix: strip.clone(),
+                    };
+                    extract_archive_with_options(&arch, &staging, pw.as_ref(), &opts, None)
+                        .map_err(|e| e.to_string())?;
+                    Ok(staging)
+                });
+
+                self.pending_outbound_drag = Some(zipcat_sys::OutboundDragSource::VirtualItems {
+                    descriptors,
+                    top_level_names,
+                    materializer,
+                });
+            }
+            PaneLocation::Remote {
+                session_id, items, ..
+            } => {
+                let Some(conn) = self.net.get_connection(*session_id) else {
+                    return;
+                };
+                let entries: Vec<RemoteEntry> = if pane.checked.contains(dragged_name) {
+                    pane.selected_remote_entries()
+                } else {
+                    items
+                        .iter()
+                        .find(|i| i.name == dragged_name)
+                        .cloned()
+                        .into_iter()
+                        .collect()
+                };
+                if entries.is_empty() {
+                    return;
+                }
+                let descriptors: Vec<zipcat_sys::VirtualDragItem> = entries
+                    .iter()
+                    .map(|e| zipcat_sys::VirtualDragItem {
+                        relative_path: e.name.clone(),
+                        is_dir: e.is_dir,
+                        size: e.size,
+                    })
+                    .collect();
+                let top_level_names: Vec<String> =
+                    entries.iter().map(|e| e.name.clone()).collect();
+                let transfers = Arc::clone(&self.net.transfers);
+                let preserve_motw = self.prefs.preserve_motw;
+
+                let materializer: zipcat_sys::drag_out::DragMaterializer = Arc::new(move || {
+                    let staging = zipcat_sys::create_ephemeral_drag_dir()
+                        .map_err(|e| format!("Failed to create drag staging dir: {e}"))?;
+                    transfers.enqueue(TransferRequest::Download {
+                        conn: Arc::clone(&conn),
+                        entries: entries.clone(),
+                        local_dest_dir: staging.clone(),
+                        conflict: TransferConflictPolicy::Overwrite,
+                        preserve_motw,
+                    });
+                    // Wait for the multi-threaded transfer queue to finish staging the dropped files
+                    for _ in 0..3600 {
+                        std::thread::sleep(Duration::from_millis(50));
+                        let snap = transfers.snapshot();
+                        if snap.active_count == 0 && snap.queued_count == 0 {
+                            break;
+                        }
+                    }
+                    Ok(staging)
+                });
+
+                self.pending_outbound_drag = Some(zipcat_sys::OutboundDragSource::VirtualItems {
+                    descriptors,
+                    top_level_names,
+                    materializer,
+                });
+            }
+            PaneLocation::RemoteArchive { .. } => {}
+        }
+    }
+
+    /// Execute any queued outbound OLE drag operation after the current `egui` frame completes.
+    pub fn run_pending_outbound_drag(&mut self, ctx: &eframe::egui::Context) {
+        let Some(source) = self.pending_outbound_drag.take() else {
+            return;
+        };
+        let is_virtual = matches!(source, zipcat_sys::OutboundDragSource::VirtualItems { .. });
+        self.suppress_self_drop_until = Some(Instant::now() + Duration::from_secs(2));
+        let outcome = zipcat_sys::start_outbound_drag(source);
+        self.suppress_self_drop_until = Some(Instant::now() + Duration::from_millis(500));
+
+        match outcome {
+            zipcat_sys::DragOutcome::Moved => {
+                self.refresh_pane(false);
+                if self.prefs.dual_pane {
+                    self.refresh_pane(true);
+                }
+                self.sync_inspector();
+            }
+            zipcat_sys::DragOutcome::Copied if is_virtual => {
+                self.show_toast("Extracted dragged item(s) to target location");
+            }
+            _ => {}
+        }
+        ctx.request_repaint();
     }
 
     pub fn trigger_manual_update_check(&mut self) {

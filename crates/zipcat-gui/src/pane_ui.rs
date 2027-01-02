@@ -62,6 +62,7 @@ enum PaneAction {
     DualTransferMove,
     RevealOnDisk(PathBuf),
     CopyText(String),
+    StartOutboundDrag(String),
 }
 
 #[derive(Clone)]
@@ -1665,6 +1666,9 @@ fn render_local_table(
                             if resp.clicked() {
                                 clicked_focus = Some(item.name.clone());
                             }
+                            if drag_threshold_exceeded(&resp, ui) {
+                                actions.push(PaneAction::StartOutboundDrag(item.name.clone()));
+                            }
                             if resp.double_clicked() {
                                 clicked_focus = Some(item.name.clone());
                                 if item.is_dir {
@@ -2057,6 +2061,9 @@ fn render_remote_table(
                             let resp = draw_row_name(ui, g, col, &display_name, is_sel, show_grid, p);
                             if resp.clicked() {
                                 clicked_focus = Some(item.name.clone());
+                            }
+                            if drag_threshold_exceeded(&resp, ui) {
+                                actions.push(PaneAction::StartOutboundDrag(item.name.clone()));
                             }
                             if resp.double_clicked() {
                                 clicked_focus = Some(item.name.clone());
@@ -2463,6 +2470,9 @@ fn render_archive_table(
                                 if resp.clicked() {
                                     clicked_focus = Some(item.name.clone());
                                 }
+                                if !is_remote_zip && drag_threshold_exceeded(&resp, ui) {
+                                    actions.push(PaneAction::StartOutboundDrag(item.name.clone()));
+                                }
                                 if resp.double_clicked() {
                                     clicked_focus = Some(item.name.clone());
                                     if item.is_dir {
@@ -2667,6 +2677,16 @@ fn apply_table_state_mutations(
     }
 }
 
+fn drag_threshold_exceeded(resp: &egui::Response, ui: &Ui) -> bool {
+    resp.dragged_by(egui::PointerButton::Primary)
+        && ui.input(|i| {
+            i.pointer
+                .press_origin()
+                .zip(i.pointer.interact_pos())
+                .is_some_and(|(a, b)| a.distance(b) >= 6.0)
+        })
+}
+
 fn draw_row_name(
     ui: &mut Ui,
     glyph: char,
@@ -2677,7 +2697,11 @@ fn draw_row_name(
     p: &Palette,
 ) -> egui::Response {
     let full = ui.max_rect();
-    let resp = ui.interact(full, ui.scope_id().with(("row_name", name)), Sense::click());
+    let resp = ui.interact(
+        full,
+        ui.scope_id().with(("row_name", name)),
+        Sense::click_and_drag(),
+    );
 
     if show_grid {
         ui.painter().line_segment(
@@ -2952,6 +2976,9 @@ fn apply_pane_action(
         PaneAction::CopyText(txt) => {
             ctx.copy_text(txt);
             app.show_toast("Copied to clipboard");
+        }
+        PaneAction::StartOutboundDrag(name) => {
+            app.prepare_outbound_drag(is_secondary, &name);
         }
     }
 }

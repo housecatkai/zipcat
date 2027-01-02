@@ -6,6 +6,12 @@
 
 use std::path::Path;
 
+pub mod drag_out;
+pub use drag_out::{
+    DragOutcome, OutboundDragSource, VirtualDragItem, cleanup_stale_drag_temp_dirs,
+    create_ephemeral_drag_dir, start_outbound_drag,
+};
+
 /// CLSID of the ZipCat `IContextMenu` Shell Extension (`zipcat_shell.dll`).
 pub const SHELL_EXT_CLSID: &str = "{8E4C7A21-5F3B-4D92-A6C1-2B8E9D4F1A73}";
 

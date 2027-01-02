@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/housecatkai/zipcat/releases/latest"><strong>Download Latest Release (v1.2.0)</strong></a>
+  <a href="https://github.com/housecatkai/zipcat/releases/latest"><strong>Download Latest Release (v1.3.0)</strong></a>
 </p>
 
 ---

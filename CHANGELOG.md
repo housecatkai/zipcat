@@ -2,6 +2,14 @@
 
 All notable changes to **ZipCat** will be documented in this file.
 
+## [1.3.0]
+
+### Added
+- **Outbound Windows OLE Drag-and-Drop (ZipCat → Windows Explorer & External Apps)**:
+  - **Local Pane Drag-Out**: Drag one or more local files or folders directly from ZipCat into Windows Explorer, Desktop, or third-party applications via native Win32 `CF_HDROP` (`Copy` or `Shift` `Move`).
+  - **Archive Pane Drag-to-Extract (`.7z`, `.zip`, `.tar.*`, including AES-256 encrypted archives)**: Drag files or folders straight out of an open archive into Windows Explorer or another app (VS Code, Discord, Chrome, Outlook, etc.) to automatically extract them to the exact drop location. Extraction is strictly deferred until actual drop (`CFSTR_FILEDESCRIPTORW` + `CFSTR_FILECONTENTS` `IStream` with `IDataObjectAsyncCapability` for Explorer/Shell, plus deferred `CF_HDROP` fallback for non-Shell apps), strips the active archive subpath prefix so dragged items land directly at the drop root, propagates Mark-of-the-Web (`Zone.Identifier`), and cleans up ephemeral random-UUID staging directories automatically.
+  - **Remote Pane (`SFTP`/`FTPS`/`FTP`) Drag-Out**: Drag remote server files directly out to Windows Explorer or Desktop to automatically download via ZipCat's multi-threaded Transfer Manager into the dropped folder.
+
 ## [1.2.0]
 
 ### Changed

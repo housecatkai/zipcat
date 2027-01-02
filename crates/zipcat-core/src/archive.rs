@@ -47,6 +47,9 @@ pub struct ExtractOptions {
     pub preserve_motw: bool,
     /// When `Some`, extract only entries matching these normalized virtual paths/prefixes.
     pub selected_paths: Option<Vec<String>>,
+    /// Optional virtual directory prefix (e.g. `"docs/sub"`) to strip from extracted entry
+    /// paths so dragging `docs/sub/file.txt` from inside `docs/sub` extracts `file.txt` at root.
+    pub strip_prefix: Option<String>,
 }
 
 impl Default for ExtractOptions {
@@ -55,8 +58,68 @@ impl Default for ExtractOptions {
             overwrite: OverwriteMode::Overwrite,
             preserve_motw: true,
             selected_paths: None,
+            strip_prefix: None,
         }
     }
+}
+
+/// Resolve an archive entry path after optionally stripping a leading virtual directory prefix,
+/// preserving full ZipSlip traversal sanitization.
+fn resolve_stripped_rel_path(
+    raw_entry_name: &str,
+    strip_prefix: Option<&str>,
+) -> Result<Option<PathBuf>, ZipCatError> {
+    let norm = normalize_archive_path(raw_entry_name);
+    let effective = if let Some(pref) = strip_prefix.map(normalize_archive_path)
+        && !pref.is_empty()
+    {
+        if norm == pref {
+            return Ok(None);
+        }
+        let pref_slash = format!("{pref}/");
+        norm.strip_prefix(&pref_slash).unwrap_or(&norm)
+    } else {
+        norm.as_str()
+    };
+    if effective.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(sanitize_entry_path(effective)?))
+}
+
+/// Collect relative `(path, is_dir, size)` descriptors for outbound drag-and-drop from an
+/// open archive, stripping `current_subpath` so dragged items land directly at the drop root.
+pub fn collect_drag_descriptors(
+    summary: &ArchiveSummary,
+    selected_paths: &[String],
+    current_subpath: &str,
+) -> Vec<(String, bool, u64)> {
+    let pref = normalize_archive_path(current_subpath);
+    let pref_slash = if pref.is_empty() {
+        String::new()
+    } else {
+        format!("{pref}/")
+    };
+    let mut out = Vec::new();
+    for entry in &summary.entries {
+        if !entry_matches_selection(entry, selected_paths) {
+            continue;
+        }
+        let norm = normalize_archive_path(&entry.path);
+        let rel = if !pref_slash.is_empty() {
+            if norm == pref {
+                continue;
+            }
+            norm.strip_prefix(&pref_slash).unwrap_or(&norm)
+        } else {
+            norm.as_str()
+        };
+        if rel.is_empty() {
+            continue;
+        }
+        out.push((rel.to_owned(), entry.is_dir, entry.size));
+    }
+    out
 }
 
 /// Returns the default logical CPU thread count for parallel codecs.
@@ -352,6 +415,7 @@ pub fn delete_entries(
                 overwrite: OverwriteMode::Overwrite,
                 preserve_motw: false,
                 selected_paths: None,
+                strip_prefix: None,
             },
             progress,
         )?;
@@ -398,6 +462,7 @@ pub fn add_paths_to_archive(
                 overwrite: OverwriteMode::Overwrite,
                 preserve_motw: false,
                 selected_paths: None,
+                strip_prefix: None,
             },
             None,
         )?;
@@ -455,6 +520,7 @@ pub fn reencrypt_archive(
                 overwrite: OverwriteMode::Overwrite,
                 preserve_motw: false,
                 selected_paths: None,
+                strip_prefix: None,
             },
             None,
         )?;
@@ -741,7 +807,10 @@ fn extract_zip(
                 .map_err(|e| ZipCatError::Codec(e.to_string()))?
         };
 
-        let rel = sanitize_entry_path(entry.name())?;
+        let Some(rel) = resolve_stripped_rel_path(entry.name(), options.strip_prefix.as_deref())?
+        else {
+            continue;
+        };
         if entry.is_dir() {
             fs::create_dir_all(dest_dir.join(rel))?;
         } else {
@@ -1074,9 +1143,15 @@ fn extract_7z(
                 }
             }
 
-            let rel = sanitize_entry_path(&entry.name).map_err(|e| {
-                sevenz_rust2::Error::Io(io::Error::other(e.to_string()), Default::default())
-            })?;
+            let rel_opt =
+                resolve_stripped_rel_path(&entry.name, options.strip_prefix.as_deref()).map_err(
+                    |e| sevenz_rust2::Error::Io(io::Error::other(e.to_string()), Default::default()),
+                )?;
+            let Some(rel) = rel_opt else {
+                let mut sink = io::sink();
+                let _ = copy_with_progress(reader, &mut sink, progress);
+                return Ok(true);
+            };
             if entry.is_directory {
                 fs::create_dir_all(dest_dir.join(rel))?;
             } else {
@@ -1427,7 +1502,10 @@ fn extract_tar(
             }
         }
 
-        let rel = sanitize_entry_path(&raw_path)?;
+        let Some(rel) = resolve_stripped_rel_path(&raw_path, options.strip_prefix.as_deref())?
+        else {
+            continue;
+        };
         if is_dir {
             fs::create_dir_all(dest_dir.join(rel))?;
         } else {
@@ -2045,6 +2123,41 @@ mod tests {
             assert!(e_snap.bytes_done > 0);
             assert_eq!(e_snap.items_done, 1);
         }
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn extract_with_strip_prefix_drops_at_root() {
+        let base = std::env::temp_dir().join(format!("zipcat-strip-{}", std::process::id()));
+        let src_dir = base.join("docs");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::write(src_dir.join("guide.txt"), b"hello drag-out").unwrap();
+
+        let arch = base.join("docs.7z");
+        let opts = CreateOptions {
+            format: ArchiveFormat::SevenZip,
+            level: CompressionLevel::Fast,
+            ..Default::default()
+        };
+        create_archive(&arch, std::slice::from_ref(&src_dir), &opts).unwrap();
+
+        let summary = list_archive(&arch, None).unwrap();
+        let descs = collect_drag_descriptors(&summary, &["docs/guide.txt".into()], "docs");
+        assert_eq!(descs.len(), 1);
+        assert_eq!(descs[0].0, "guide.txt");
+
+        let out = base.join("dropped");
+        let ext_opts = ExtractOptions {
+            overwrite: OverwriteMode::Overwrite,
+            preserve_motw: false,
+            selected_paths: Some(vec!["docs/guide.txt".into()]),
+            strip_prefix: Some("docs".into()),
+        };
+        let n = extract_archive_with_options(&arch, &out, None, &ext_opts, None).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(fs::read(out.join("guide.txt")).unwrap(), b"hello drag-out");
 
         let _ = fs::remove_dir_all(&base);
     }

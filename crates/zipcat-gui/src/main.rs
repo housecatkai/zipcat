@@ -12,7 +12,7 @@ mod transfer_ui;
 
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use raw_window_handle::RawWindowHandle;
@@ -256,16 +256,24 @@ impl eframe::App for ZipCatApp {
         }
 
         // Drag-and-drop files/archives from Windows Explorer into Local, Archive, or Remote pane
-        let dropped: Vec<PathBuf> = ctx.input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .filter_map(|f| {
-                    let p = f.path();
-                    (!p.as_os_str().is_empty()).then(|| p.to_path_buf())
-                })
-                .collect()
-        });
+        // (ignoring self-drops immediately after an outbound OLE drag from ZipCat).
+        let self_drop_suppressed = self
+            .suppress_self_drop_until
+            .is_some_and(|until| Instant::now() < until);
+        let dropped: Vec<PathBuf> = if self_drop_suppressed {
+            Vec::new()
+        } else {
+            ctx.input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .filter_map(|f| {
+                        let p = f.path();
+                        (!p.as_os_str().is_empty()).then(|| p.to_path_buf())
+                    })
+                    .collect()
+            })
+        };
         if !dropped.is_empty() {
             if let PaneLocation::Remote {
                 session_id,
@@ -317,5 +325,12 @@ impl eframe::App for ZipCatApp {
         pane_ui::render_workspace(ui, self, &palette);
         modals_ui::render_modals_and_toast(&ctx, self, &palette);
         chrome::window_border_and_resize(&ctx, &palette);
+
+        // Trigger any deferred Win32 OLE outbound drag cleanly outside egui layout borrows
+        self.run_pending_outbound_drag(&ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        zipcat_sys::cleanup_stale_drag_temp_dirs();
     }
 }
