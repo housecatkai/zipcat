@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/housecatkai/zipcat/releases/latest"><strong>Download Latest Release (v2.1.0)</strong></a>
+  <a href="https://github.com/housecatkai/zipcat/releases/latest"><strong>Download Latest Release (v2.2.0)</strong></a>
 </p>
 
 ---
@@ -30,7 +30,7 @@
 - **Obsidian & Orange UI**: Dark (default), True-Black OLED, and Light themes with native Windows `Segoe UI` typography, resizable dynamically adapting columns, collapsed-by-default rail, and zero accessed-file history logging.
 - **FTP / FTPS / SFTP / SSH Network & Dual-Pane Same-Server Mode**: Browse remote servers directly inside Dual-Pane Explorer via a **Windows File Explorer-style working address bar** (`sftp://`, `ssh://`, `ftps://`, `ftp://`, `%APPDATA%`, `C:\...`), mount the same server in both panes for **instant server-side Copy & Move** (zero local download/upload), and stream `Archive ↔ Remote` directly in RAM with clear warning icons on unencrypted `ftp://` connections.
 - **Encrypted Credentials Vault & Real-Time Multi-Threaded Transfer Manager**: Saved credentials encrypted via **Windows DPAPI (default)** or opt-in **Argon2id + AES-256-GCM Master Passphrase** (with strict zero-history privacy), plus a real-time **4-thread default (`1..=8`)** Download/Upload Manager showing per-worker lanes, throughput sparkline, segmented SFTP downloads, and `.zcpart` pause/resume.
-- **Windows Explorer Context Menu & Custom Filetype Icons**: Native Rust COM shell extension (`zipcat_shell.dll`) adding **Extract**, **Add / Compress**, **Encrypt (AES-256)**, and **Test Integrity** right inside Windows Explorer, plus one-click Default App association with a bespoke **Zipped Folder** archive filetype icon.
+- **Native Windows 11 Modern Context Menu, "Open with ZipCat" & Custom Filetype Icons**: Pure-Rust COM shell extension (`zipcat_shell.dll`) implementing BOTH modern Windows 11 `IExplorerCommand` / `IEnumExplorerCommand` (via a bundled Sparse MSIX identity package `ZipCatSparse.msix`) and classic `IContextMenu` — surfacing a direct top-level **"Open with ZipCat"** button and the **"ZipCat ▸"** cascading menu (**Extract**, **Add / Compress**, **Encrypt AES-256**, and **Test Integrity**) right on Windows 11's primary right-click menu without clicking *"Show more options"*, plus one-click Default App association with a bespoke **Zipped Folder** archive filetype icon.
 - **Dedicated Branded Auto-Updater (`zipcat-updater.exe`)**: Automatically checks GitHub Releases on launch and every 4 hours in the background, verifies SHA-256 checksums under an anti-TOCTOU file lock, ensures ZipCat (including System Tray persistence) closes cleanly before executing `msiexec /qn /norestart` silently (or updating Portable ZIP binaries), and relaunches ZipCat de-elevated in a Housecat Obsidian & Orange borderless progress card.
 
 ---

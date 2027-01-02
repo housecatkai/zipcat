@@ -2966,52 +2966,74 @@ fn render_link_grabber_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palet
                             });
                     }
 
-                    // Destination & Chunk Acceleration Options
+                    // Destination & Acceleration Options
                     let label_w = (modal_w * 0.24).clamp(105.0, 140.0);
                     let field_w = (modal_w - label_w - 14.0).max(180.0);
+
+                    if is_remote {
+                        let conn = app.dl.qbt.connection_state();
+                        egui::Frame::new()
+                            .fill(BLUE.gamma_multiply(0.10))
+                            .stroke(Stroke::new(1.0_f32, BLUE.gamma_multiply(0.45)))
+                            .corner_radius(theme::CONTROL_RADIUS)
+                            .inner_margin(Margin::symmetric(10, 7))
+                            .show(ui, |ui| {
+                                ui.set_width(modal_w - 22.0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "🌐 Destination: {} (uses the remote server's configured download directory)",
+                                        conn.badge_text()
+                                    ))
+                                    .size(11.6)
+                                    .color(BLUE),
+                                );
+                            });
+                    }
 
                     egui::Grid::new("link_modal_opts_grid")
                         .num_columns(2)
                         .spacing([10.0, 8.0])
                         .min_col_width(label_w)
                         .show(ui, |ui| {
-                            ui.label(RichText::new("Save Folder").size(12.2).color(p.text_secondary));
-                            ui.horizontal(|ui| {
-                                let browse_w = 72.0;
-                                ui.add_sized(
-                                    [(field_w - browse_w - 8.0).max(100.0), 26.0],
-                                    egui::TextEdit::singleline(&mut app.dl_ui.link_modal.dest_dir),
-                                );
-                                if ui
-                                    .add_sized([browse_w, 26.0], egui::Button::new("Browse…"))
-                                    .clicked()
-                                    && let Some(d) = rfd::FileDialog::new().pick_folder()
-                                {
-                                    app.dl_ui.link_modal.dest_dir = d.display().to_string();
-                                }
-                            });
-                            ui.end_row();
+                            if !is_remote {
+                                ui.label(RichText::new("Save Folder").size(12.2).color(p.text_secondary));
+                                ui.horizontal(|ui| {
+                                    let browse_w = 72.0;
+                                    ui.add_sized(
+                                        [(field_w - browse_w - 8.0).max(100.0), 26.0],
+                                        egui::TextEdit::singleline(&mut app.dl_ui.link_modal.dest_dir),
+                                    );
+                                    if ui
+                                        .add_sized([browse_w, 26.0], egui::Button::new("Browse…"))
+                                        .clicked()
+                                        && let Some(d) = rfd::FileDialog::new().pick_folder()
+                                    {
+                                        app.dl_ui.link_modal.dest_dir = d.display().to_string();
+                                    }
+                                });
+                                ui.end_row();
 
-                            ui.label(
-                                RichText::new("Parallel Chunks")
-                                    .size(12.2)
-                                    .color(p.text_secondary),
-                            );
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::Slider::new(
-                                        &mut app.dl_ui.link_modal.chunks_per_file,
-                                        1..=MAX_HTTP_CHUNKS,
-                                    )
-                                    .suffix(" chunks"),
-                                );
                                 ui.label(
-                                    RichText::new("(Dynamic work-stealing enabled)")
-                                        .size(11.2)
-                                        .color(p.text_weak),
+                                    RichText::new("Parallel Chunks")
+                                        .size(12.2)
+                                        .color(p.text_secondary),
                                 );
-                            });
-                            ui.end_row();
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::Slider::new(
+                                            &mut app.dl_ui.link_modal.chunks_per_file,
+                                            1..=MAX_HTTP_CHUNKS,
+                                        )
+                                        .suffix(" chunks"),
+                                    );
+                                    ui.label(
+                                        RichText::new("(Dynamic work-stealing enabled)")
+                                            .size(11.2)
+                                            .color(p.text_weak),
+                                    );
+                                });
+                                ui.end_row();
+                            }
 
                             ui.label(
                                 RichText::new("Speed Limit")
@@ -3026,48 +3048,50 @@ fn render_link_grabber_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palet
                                     )
                                     .hint_text("0 = Unlimited"),
                                 );
-                                ui.label(RichText::new("KiB/s per file").size(11.5).color(p.text_weak));
+                                ui.label(RichText::new("KiB/s per task").size(11.5).color(p.text_weak));
                             });
                             ui.end_row();
 
-                            if app.dl_ui.link_modal.candidates.len() <= 1 {
+                            if !is_remote {
+                                if app.dl_ui.link_modal.candidates.len() <= 1 {
+                                    ui.label(
+                                        RichText::new("SHA-256 (Optional)")
+                                            .size(12.2)
+                                            .color(p.text_secondary),
+                                    );
+                                    ui.add_sized(
+                                        [field_w, 26.0],
+                                        egui::TextEdit::singleline(
+                                            &mut app.dl_ui.link_modal.expected_sha256,
+                                        )
+                                        .hint_text("Optional 64-char hex SHA-256 to verify after download"),
+                                    );
+                                    ui.end_row();
+                                }
+
                                 ui.label(
-                                    RichText::new("SHA-256 (Optional)")
+                                    RichText::new("When Finished")
                                         .size(12.2)
                                         .color(p.text_secondary),
                                 );
-                                ui.add_sized(
-                                    [field_w, 26.0],
-                                    egui::TextEdit::singleline(
-                                        &mut app.dl_ui.link_modal.expected_sha256,
-                                    )
-                                    .hint_text("Optional 64-char hex SHA-256 to verify after download"),
-                                );
+                                egui::ComboBox::from_id_salt("link_post_action_combo")
+                                    .width(220.0)
+                                    .selected_text(app.dl_ui.link_modal.post_action.label())
+                                    .show_ui(ui, |ui| {
+                                        for act in [
+                                            PostDownloadAction::None,
+                                            PostDownloadAction::OpenInExplorer,
+                                            PostDownloadAction::AutoExtract,
+                                        ] {
+                                            ui.selectable_value(
+                                                &mut app.dl_ui.link_modal.post_action,
+                                                act,
+                                                act.label(),
+                                            );
+                                        }
+                                    });
                                 ui.end_row();
                             }
-
-                            ui.label(
-                                RichText::new("When Finished")
-                                    .size(12.2)
-                                    .color(p.text_secondary),
-                            );
-                            egui::ComboBox::from_id_salt("link_post_action_combo")
-                                .width(220.0)
-                                .selected_text(app.dl_ui.link_modal.post_action.label())
-                                .show_ui(ui, |ui| {
-                                    for act in [
-                                        PostDownloadAction::None,
-                                        PostDownloadAction::OpenInExplorer,
-                                        PostDownloadAction::AutoExtract,
-                                    ] {
-                                        ui.selectable_value(
-                                            &mut app.dl_ui.link_modal.post_action,
-                                            act,
-                                            act.label(),
-                                        );
-                                    }
-                                });
-                            ui.end_row();
                         });
                 });
 
@@ -3351,22 +3375,24 @@ fn render_add_torrent_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palett
                         .spacing([10.0, 8.0])
                         .min_col_width(label_w)
                         .show(ui, |ui| {
-                            ui.label(RichText::new("Save Folder").size(12.2).color(p.text_secondary));
-                            ui.horizontal(|ui| {
-                                let bw = 72.0;
-                                ui.add_sized(
-                                    [(field_w - bw - 8.0).max(100.0), 26.0],
-                                    egui::TextEdit::singleline(&mut app.dl_ui.torrent_modal.save_dir),
-                                );
-                                if ui
-                                    .add_sized([bw, 26.0], egui::Button::new("Browse…"))
-                                    .clicked()
-                                    && let Some(d) = rfd::FileDialog::new().pick_folder()
-                                {
-                                    app.dl_ui.torrent_modal.save_dir = d.display().to_string();
-                                }
-                            });
-                            ui.end_row();
+                            if !is_remote {
+                                ui.label(RichText::new("Save Folder").size(12.2).color(p.text_secondary));
+                                ui.horizontal(|ui| {
+                                    let bw = 72.0;
+                                    ui.add_sized(
+                                        [(field_w - bw - 8.0).max(100.0), 26.0],
+                                        egui::TextEdit::singleline(&mut app.dl_ui.torrent_modal.save_dir),
+                                    );
+                                    if ui
+                                        .add_sized([bw, 26.0], egui::Button::new("Browse…"))
+                                        .clicked()
+                                        && let Some(d) = rfd::FileDialog::new().pick_folder()
+                                    {
+                                        app.dl_ui.torrent_modal.save_dir = d.display().to_string();
+                                    }
+                                });
+                                ui.end_row();
+                            }
 
                             ui.label(
                                 RichText::new("Speed Limits")
@@ -3445,28 +3471,30 @@ fn render_add_torrent_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palett
                             });
                             ui.end_row();
 
-                            ui.label(
-                                RichText::new("When Finished")
-                                    .size(12.2)
-                                    .color(p.text_secondary),
-                            );
-                            egui::ComboBox::from_id_salt("torrent_post_action_combo")
-                                .width(220.0)
-                                .selected_text(app.dl_ui.torrent_modal.post_action.label())
-                                .show_ui(ui, |ui| {
-                                    for act in [
-                                        PostDownloadAction::None,
-                                        PostDownloadAction::OpenInExplorer,
-                                        PostDownloadAction::AutoExtract,
-                                    ] {
-                                        ui.selectable_value(
-                                            &mut app.dl_ui.torrent_modal.post_action,
-                                            act,
-                                            act.label(),
-                                        );
-                                    }
-                                });
-                            ui.end_row();
+                            if !is_remote {
+                                ui.label(
+                                    RichText::new("When Finished")
+                                        .size(12.2)
+                                        .color(p.text_secondary),
+                                );
+                                egui::ComboBox::from_id_salt("torrent_post_action_combo")
+                                    .width(220.0)
+                                    .selected_text(app.dl_ui.torrent_modal.post_action.label())
+                                    .show_ui(ui, |ui| {
+                                        for act in [
+                                            PostDownloadAction::None,
+                                            PostDownloadAction::OpenInExplorer,
+                                            PostDownloadAction::AutoExtract,
+                                        ] {
+                                            ui.selectable_value(
+                                                &mut app.dl_ui.torrent_modal.post_action,
+                                                act,
+                                                act.label(),
+                                            );
+                                        }
+                                    });
+                                ui.end_row();
+                            }
                         });
                 });
 

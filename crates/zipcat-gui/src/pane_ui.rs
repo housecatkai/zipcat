@@ -973,12 +973,46 @@ fn render_single_pane(
         });
 }
 
+const ADDR_BAR_HEIGHT: f32 = 30.0;
+const NAV_BTN_WIDTH: f32 = 28.0;
+
+#[derive(Debug, Clone, Copy)]
+struct AddressBarLayoutMetrics {
+    back_rect: Rect,
+    forward_rect: Rect,
+    up_rect: Rect,
+    addr_rect: Rect,
+    icon_rect: Rect,
+    content_center_y: f32,
+    trailing_edit_rect: Option<Rect>,
+    refresh_rect: Rect,
+    dual_copy_rect: Option<Rect>,
+    dual_move_rect: Option<Rect>,
+}
+
+impl Default for AddressBarLayoutMetrics {
+    fn default() -> Self {
+        Self {
+            back_rect: Rect::NOTHING,
+            forward_rect: Rect::NOTHING,
+            up_rect: Rect::NOTHING,
+            addr_rect: Rect::NOTHING,
+            icon_rect: Rect::NOTHING,
+            content_center_y: 0.0,
+            trailing_edit_rect: None,
+            refresh_rect: Rect::NOTHING,
+            dual_copy_rect: None,
+            dual_move_rect: None,
+        }
+    }
+}
+
 /// Windows File Explorer-style hybrid Navigation & Working Address Bar:
-/// - Left: Back, Forward, Up buttons
-/// - Center: Framed Address Box displaying the current path/URI with clickable segments
-///   AND click-blank-space / `[✎]` / `Ctrl+L` / `Alt+D` to edit the full path or enter
-///   `sftp://`, `ssh://`, `ftps://`, `ftp://`, `%APPDATA%`, or `C:\...`
-/// - Right: Refresh + Contextual Dual-Pane Transfer buttons (`⚡ Copy`, `⚡ Move`, `↑ Upload`, `↓ Download`)
+/// - Left: Back, Forward, Up buttons (`28 × 30 px`, vertically flush with the `30 px` Address Box)
+/// - Center: Framed `30 px` Address Box displaying the leading location/security icon, clickable
+///   breadcrumb segments (or inline `TextEdit` on click-blank-space / `[✎]` / `Ctrl+L` / `Alt+D`)
+///   all centered on the exact same vertical midline `addr_rect.center().y`
+/// - Right: Contextual Dual-Pane Transfer buttons (`⚡ Copy`, `⚡ Move`) + Refresh (`28 × 30 px`)
 fn render_explorer_address_bar(
     ui: &mut Ui,
     pane_id: &str,
@@ -986,7 +1020,9 @@ fn render_explorer_address_bar(
     dual_ctx: Option<&DualTransferContext>,
     p: &Palette,
     actions: &mut Vec<PaneAction>,
-) {
+) -> AddressBarLayoutMetrics {
+    let mut metrics = AddressBarLayoutMetrics::default();
+
     egui::Frame::new()
         .fill(p.faint_bg)
         .corner_radius(CornerRadius {
@@ -997,243 +1033,368 @@ fn render_explorer_address_bar(
         })
         .inner_margin(Margin::symmetric(8, 5))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
+            let row_w = ui.available_width();
+            ui.allocate_ui_with_layout(
+                Vec2::new(row_w, ADDR_BAR_HEIGHT),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_width(row_w);
+                    ui.set_min_height(ADDR_BAR_HEIGHT);
+                    ui.spacing_mut().item_spacing.x = 3.0;
 
-                if nav_icon_btn(ui, !pane.back_stack.is_empty(), icon::BACK, "←", "Back", p)
-                    .clicked()
-                {
-                    actions.push(PaneAction::GoBack);
-                }
-                if nav_icon_btn(
-                    ui,
-                    !pane.forward_stack.is_empty(),
-                    icon::FORWARD,
-                    "→",
-                    "Forward",
-                    p,
-                )
-                .clicked()
-                {
-                    actions.push(PaneAction::GoForward);
-                }
-                if nav_icon_btn(
-                    ui,
-                    true,
-                    icon::FOLDER_UP,
-                    "↑",
-                    "Up one level (Backspace)",
-                    p,
-                )
-                .clicked()
-                {
-                    actions.push(PaneAction::GoUp);
-                }
-
-                ui.add_space(4.0);
-
-                // Reserve space on the right for Refresh + optional Dual-Pane Copy/Move buttons
-                let mut right_reserve = 32.0;
-                if let Some(dc) = dual_ctx {
-                    right_reserve += 84.0;
-                    if dc.move_label.is_some() {
-                        right_reserve += 82.0;
+                    let back_resp =
+                        nav_icon_btn(ui, !pane.back_stack.is_empty(), icon::BACK, "←", "Back", p);
+                    metrics.back_rect = back_resp.rect;
+                    if back_resp.clicked() {
+                        actions.push(PaneAction::GoBack);
                     }
-                }
-                let addr_w = (ui.available_width() - right_reserve).max(120.0);
 
-                // Framed Windows-Explorer Address Box
-                let addr_stroke = if pane.editing_address {
-                    Stroke::new(1.25_f32, ACCENT)
-                } else if pane.is_unencrypted_remote() {
-                    Stroke::new(1.0_f32, WARN.gamma_multiply(0.85))
-                } else {
-                    Stroke::new(1.0_f32, p.border_ctrl)
-                };
+                    let fwd_resp = nav_icon_btn(
+                        ui,
+                        !pane.forward_stack.is_empty(),
+                        icon::FORWARD,
+                        "→",
+                        "Forward",
+                        p,
+                    );
+                    metrics.forward_rect = fwd_resp.rect;
+                    if fwd_resp.clicked() {
+                        actions.push(PaneAction::GoForward);
+                    }
 
-                egui::Frame::new()
-                    .fill(p.input_bg)
-                    .stroke(addr_stroke)
-                    .corner_radius(theme::CONTROL_RADIUS)
-                    .inner_margin(Margin::symmetric(8, 3))
-                    .show(ui, |ui| {
-                        ui.set_width((addr_w - 18.0).max(96.0));
-                        ui.set_height(22.0);
-                        ui.horizontal_centered(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
+                    let up_resp = nav_icon_btn(
+                        ui,
+                        true,
+                        icon::FOLDER_UP,
+                        "↑",
+                        "Up one level (Backspace)",
+                        p,
+                    );
+                    metrics.up_rect = up_resp.rect;
+                    if up_resp.clicked() {
+                        actions.push(PaneAction::GoUp);
+                    }
 
-                            // Leading Location / Security Icon
-                            draw_address_leading_icon(ui, pane, p);
+                    ui.add_space(4.0);
 
-                            if pane.editing_address {
-                                let edit_id = Id::unique((pane_id, "explorer_addr_input"));
-                                let text_w = (ui.available_width() - 4.0).max(60.0);
-                                let out = egui::TextEdit::singleline(&mut pane.address_input)
-                                    .id(edit_id)
-                                    .frame(egui::Frame::NONE)
-                                    .desired_width(text_w)
-                                    .font(FontId::proportional(12.4))
-                                    .hint_text(
-                                        "Enter path (C:\\...) or remote URI (sftp://user@host/path)…",
-                                    )
-                                    .show(ui);
+                    // Measure exact right-side button widths so the Address Box fills the exact middle
+                    // with symmetric 7px breathing room on both sides.
+                    let copy_w = dual_ctx.map(|dc| measure_nav_pill_width(ui, &dc.copy_label));
+                    let move_w = dual_ctx
+                        .and_then(|dc| dc.move_label.as_deref())
+                        .map(|lbl| measure_nav_pill_width(ui, lbl));
 
-                                if pane.focus_address_next_frame {
-                                    pane.focus_address_next_frame = false;
-                                    out.response.request_focus();
-                                    let mut state = out.state;
-                                    let end = pane.address_input.chars().count();
-                                    state.cursor.set_char_range(Some(
-                                        egui::text::CCursorRange::two(
-                                            egui::text::CCursor::new(0),
-                                            egui::text::CCursor::new(end),
-                                        ),
-                                    ));
-                                    state.store(ui.ctx(), out.response.id);
-                                }
+                    let mut right_total_w = NAV_BTN_WIDTH; // Refresh button
+                    if let Some(cw) = copy_w {
+                        right_total_w += 4.0 + cw;
+                    }
+                    if let Some(mw) = move_w {
+                        right_total_w += 4.0 + mw;
+                    }
 
-                                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                                if esc {
-                                    pane.editing_address = false;
-                                    pane.address_input = pane.display_address();
-                                } else if enter {
-                                    let submitted = pane.address_input.clone();
-                                    pane.editing_address = false;
-                                    actions.push(PaneAction::FocusThisPane);
-                                    actions.push(PaneAction::SubmitAddress(submitted));
-                                } else if out.response.lost_focus() {
-                                    pane.editing_address = false;
-                                    pane.address_input = pane.display_address();
-                                }
-                            } else {
-                                // Interactive breadcrumb segments + click blank area to edit full path!
-                                render_breadcrumbs_crumbs(ui, pane, p, actions);
+                    let addr_w = (ui.available_width() - right_total_w - 7.0).max(110.0);
+                    let (addr_rect, _) = ui.allocate_exact_size(
+                        Vec2::new(addr_w, ADDR_BAR_HEIGHT),
+                        Sense::hover(),
+                    );
+                    metrics.addr_rect = addr_rect;
 
-                                // Remaining blank space inside the address box acts just like
-                                // Windows File Explorer: clicking anywhere in it edits the full path!
-                                let rem_w = (ui.available_width() - 24.0).max(8.0);
-                                let (blank_rect, blank_resp) = ui.allocate_exact_size(
-                                    Vec2::new(rem_w, 20.0),
-                                    Sense::click(),
-                                );
-                                let _ = blank_rect;
-                                if blank_resp
-                                    .on_hover_cursor(egui::CursorIcon::Text)
-                                    .on_hover_text(format!(
-                                        "{}\nClick to edit path or type sftp://, ftps://, ftp:// URI (Ctrl+L / Alt+D)",
-                                        pane.display_address()
-                                    ))
-                                    .clicked()
-                                {
-                                    actions.push(PaneAction::FocusThisPane);
-                                    pane.begin_address_edit();
-                                }
+                    // Paint outer `30 px` Address Box
+                    let addr_stroke = if pane.editing_address {
+                        Stroke::new(1.25_f32, ACCENT)
+                    } else if pane.is_unencrypted_remote() {
+                        Stroke::new(1.0_f32, WARN.gamma_multiply(0.85))
+                    } else {
+                        Stroke::new(1.0_f32, p.border_ctrl)
+                    };
+                    ui.painter().rect(
+                        addr_rect,
+                        theme::CONTROL_RADIUS,
+                        p.input_bg,
+                        addr_stroke,
+                        StrokeKind::Inside,
+                    );
 
-                                // Subtle right-edge edit button inside the address box
-                                let edit_btn = egui::Button::new(theme::icon_text(
-                                    ui,
-                                    icon::EDIT,
-                                    "✎",
-                                    10.5,
-                                    p.text_weak,
-                                ))
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::NONE)
-                                .min_size(Vec2::new(20.0, 20.0));
-                                if ui
-                                    .add(edit_btn)
-                                    .on_hover_text("Edit full path or enter network URI (Ctrl+L)")
-                                    .clicked()
-                                {
-                                    actions.push(PaneAction::FocusThisPane);
-                                    pane.begin_address_edit();
-                                }
-                            }
-                        });
-                    });
+                    // Inner content geometry — every element shares `addr_rect.center().y`!
+                    let inner_rect = addr_rect.shrink2(Vec2::new(8.0, 0.0));
+                    let icon_rect = Rect::from_min_size(
+                        Pos2::new(inner_rect.left(), inner_rect.top()),
+                        Vec2::new(18.0, ADDR_BAR_HEIGHT),
+                    );
+                    metrics.icon_rect = icon_rect;
+                    draw_address_leading_icon(ui, pane_id, icon_rect, pane, p);
 
-                // Right-side Refresh & Dual-Pane Transfer controls
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
+                    if pane.editing_address {
+                        let content_left = (icon_rect.right() + 5.0).min(inner_rect.right() - 20.0);
+                        let content_w = (inner_rect.right() - content_left).max(40.0);
+                        let font = FontId::proportional(12.4);
+                        let row_h = ui.fonts_mut(|f| f.row_height(&font));
+                        let edit_h = (row_h + 2.0).min(ADDR_BAR_HEIGHT - 2.0);
+                        let edit_rect = Rect::from_center_size(
+                            Pos2::new(content_left + content_w * 0.5, addr_rect.center().y),
+                            Vec2::new(content_w, edit_h),
+                        );
 
-                    if let Some(dc) = dual_ctx {
-                        if let Some(mv_lbl) = &dc.move_label {
-                            let mv_col = if dc.same_server_instant {
-                                GREEN
-                            } else {
-                                p.text_secondary
-                            };
-                            if ui
-                                .small_button(RichText::new(mv_lbl).size(11.5).strong().color(mv_col))
-                                .on_hover_text(&dc.move_tip)
-                                .clicked()
-                            {
-                                actions.push(PaneAction::DualTransferMove);
-                            }
+                        let edit_id = Id::unique((pane_id, "explorer_addr_input"));
+                        let mut child_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(edit_rect)
+                                .layout(Layout::left_to_right(Align::Center)),
+                        );
+                        child_ui.spacing_mut().interact_size.y = edit_h;
+                        let out = egui::TextEdit::singleline(&mut pane.address_input)
+                            .id(edit_id)
+                            .frame(egui::Frame::NONE)
+                            .margin(Margin::ZERO)
+                            .desired_width(content_w)
+                            .font(font)
+                            .align(egui::Align2::LEFT_CENTER)
+                            .hint_text(
+                                "Enter path (C:\\...) or remote URI (sftp://user@host/path)…",
+                            )
+                            .show(&mut child_ui);
+                        metrics.content_center_y = out.response.rect.center().y;
+
+                        if pane.focus_address_next_frame {
+                            pane.focus_address_next_frame = false;
+                            out.response.request_focus();
+                            let mut state = out.state;
+                            let end = pane.address_input.chars().count();
+                            state.cursor.set_char_range(Some(
+                                egui::text::CCursorRange::two(
+                                    egui::text::CCursor::new(0),
+                                    egui::text::CCursor::new(end),
+                                ),
+                            ));
+                            state.store(ui.ctx(), out.response.id);
                         }
 
-                        let cp_col = if dc.same_server_instant {
-                            ACCENT
+                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                        if esc {
+                            pane.editing_address = false;
+                            pane.address_input = pane.display_address();
+                        } else if enter {
+                            let submitted = pane.address_input.clone();
+                            pane.editing_address = false;
+                            actions.push(PaneAction::FocusThisPane);
+                            actions.push(PaneAction::SubmitAddress(submitted));
+                        } else if out.response.lost_focus() {
+                            pane.editing_address = false;
+                            pane.address_input = pane.display_address();
+                        }
+                    } else {
+                        // Trailing `[✎]` edit button centered vertically on `addr_rect.center().y`
+                        let edit_btn_rect = Rect::from_center_size(
+                            Pos2::new(inner_rect.right() - 11.0, addr_rect.center().y),
+                            Vec2::new(22.0, 22.0),
+                        );
+                        metrics.trailing_edit_rect = Some(edit_btn_rect);
+                        let edit_resp = ui.interact(
+                            edit_btn_rect,
+                            Id::unique((pane_id, "addr_edit_btn")),
+                            Sense::click(),
+                        );
+                        if edit_resp.hovered() {
+                            ui.painter().rect_filled(
+                                edit_btn_rect,
+                                CornerRadius::same(4),
+                                p.row_hover,
+                            );
+                        }
+                        let edit_fg = if edit_resp.hovered() {
+                            p.text_primary
                         } else {
-                            p.accent_text
+                            p.text_weak
                         };
-                        if ui
-                            .small_button(
-                                RichText::new(&dc.copy_label)
-                                    .size(11.5)
-                                    .strong()
-                                    .color(cp_col),
-                            )
-                            .on_hover_text(&dc.copy_tip)
+                        if theme::has_icon_font(ui) {
+                            ui.painter().text(
+                                edit_btn_rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                icon::EDIT,
+                                FontId::new(11.0, egui::FontFamily::Name(theme::ICON_FONT.into())),
+                                edit_fg,
+                            );
+                        } else {
+                            ui.painter().text(
+                                edit_btn_rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "✎",
+                                FontId::proportional(11.5),
+                                edit_fg,
+                            );
+                        }
+                        if edit_resp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Edit full path or enter network URI (Ctrl+L)")
                             .clicked()
                         {
-                            actions.push(PaneAction::DualTransferCopy);
+                            actions.push(PaneAction::FocusThisPane);
+                            pane.begin_address_edit();
+                        }
+
+                        // Breadcrumbs + Click-Blank-Space Band
+                        let crumbs_left = (icon_rect.right() + 4.0).min(edit_btn_rect.left() - 8.0);
+                        let crumbs_right = (edit_btn_rect.left() - 3.0).max(crumbs_left + 8.0);
+                        let crumbs_rect = Rect::from_min_max(
+                            Pos2::new(crumbs_left, addr_rect.top()),
+                            Pos2::new(crumbs_right, addr_rect.bottom()),
+                        );
+
+                        let mut crumb_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(crumbs_rect)
+                                .layout(Layout::left_to_right(Align::Center)),
+                        );
+                        crumb_ui.set_clip_rect(crumbs_rect);
+                        crumb_ui.spacing_mut().item_spacing.x = 1.0;
+                        crumb_ui.spacing_mut().interact_size.y = 22.0;
+
+                        let first_crumb_cy =
+                            render_breadcrumbs_crumbs(&mut crumb_ui, pane, p, actions);
+                        metrics.content_center_y =
+                            first_crumb_cy.unwrap_or_else(|| addr_rect.center().y);
+
+                        let rem_w = crumb_ui.available_width().max(4.0);
+                        let (_, blank_resp) = crumb_ui
+                            .allocate_exact_size(Vec2::new(rem_w, 24.0), Sense::click());
+                        if blank_resp
+                            .on_hover_cursor(egui::CursorIcon::Text)
+                            .on_hover_text(format!(
+                                "{}\nClick to edit path or type sftp://, ftps://, ftp:// URI (Ctrl+L / Alt+D)",
+                                pane.display_address()
+                            ))
+                            .clicked()
+                        {
+                            actions.push(PaneAction::FocusThisPane);
+                            pane.begin_address_edit();
                         }
                     }
 
-                    if nav_icon_btn(ui, true, icon::REFRESH, "↻", "Refresh (F5)", p).clicked() {
-                        actions.push(PaneAction::Refresh);
-                    }
-                });
-            });
+                    // Right-side Dual-Pane Transfer & Refresh controls (`30 px` height, flush with Address Box)
+                    ui.add_space(4.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+
+                        let ref_resp =
+                            nav_icon_btn(ui, true, icon::REFRESH, "↻", "Refresh (F5)", p);
+                        metrics.refresh_rect = ref_resp.rect;
+                        if ref_resp.clicked() {
+                            actions.push(PaneAction::Refresh);
+                        }
+
+                        if let Some(dc) = dual_ctx {
+                            if let Some(mv_lbl) = &dc.move_label {
+                                let mv_col = if dc.same_server_instant {
+                                    GREEN
+                                } else {
+                                    p.text_secondary
+                                };
+                                let mv_resp = nav_pill_btn(ui, mv_lbl, mv_col, &dc.move_tip, p);
+                                metrics.dual_move_rect = Some(mv_resp.rect);
+                                if mv_resp.clicked() {
+                                    actions.push(PaneAction::DualTransferMove);
+                                }
+                            }
+
+                            let cp_col = if dc.same_server_instant {
+                                ACCENT
+                            } else {
+                                p.accent_text
+                            };
+                            let cp_resp =
+                                nav_pill_btn(ui, &dc.copy_label, cp_col, &dc.copy_tip, p);
+                            metrics.dual_copy_rect = Some(cp_resp.rect);
+                            if cp_resp.clicked() {
+                                actions.push(PaneAction::DualTransferCopy);
+                            }
+                        }
+                    });
+                },
+            );
         });
+
+    metrics
 }
 
-fn draw_address_leading_icon(ui: &mut Ui, pane: &ExplorerPane, _p: &Palette) {
-    if pane.is_unencrypted_remote() {
-        let lbl = ui.label(theme::icon_text(ui, icon::WARNING, "⚠", 12.5, WARN));
-        lbl.on_hover_text(
-            "WARNING: Unencrypted plain FTP connection.\nCredentials and transferred files are not encrypted in transit.",
+fn draw_address_leading_icon(
+    ui: &mut Ui,
+    pane_id: &str,
+    icon_rect: Rect,
+    pane: &ExplorerPane,
+    _p: &Palette,
+) {
+    let (glyph, fallback, size, color, tip): (char, &'static str, f32, Color32, Option<String>) =
+        if pane.is_unencrypted_remote() {
+            (
+                icon::WARNING,
+                "⚠",
+                13.0,
+                WARN,
+                Some(
+                    "WARNING: Unencrypted plain FTP connection.\nCredentials and transferred files are not encrypted in transit."
+                        .into(),
+                ),
+            )
+        } else if pane.is_remote() {
+            (
+                icon::LOCK,
+                "🔒",
+                12.5,
+                GREEN,
+                Some("Encrypted network connection (SSH2 / TLS)".into()),
+            )
+        } else if pane.is_veracrypt() {
+            let hover = match &pane.location {
+                PaneLocation::VeraCrypt { summary, .. } => Some(format!(
+                    "Mounted ZipCat Encrypted Volume\nCipher: {}\nHeader KDF: {}\nFilesystem: {}",
+                    summary.cipher.display_name(),
+                    summary.kdf.display_name(),
+                    summary.filesystem.short_badge()
+                )),
+                _ => None,
+            };
+            (icon::LOCK, "🔒", 12.5, PURPLE, hover)
+        } else if pane.is_encrypted_archive() {
+            (icon::LOCK, "🔒", 12.5, PURPLE, None)
+        } else if pane.is_in_archive() {
+            (icon::ARCHIVE, "📦", 12.5, ACCENT, None)
+        } else {
+            (
+                icon::FOLDER,
+                "📁",
+                13.0,
+                Color32::from_rgb(235, 179, 68),
+                None,
+            )
+        };
+
+    if theme::has_icon_font(ui) {
+        ui.painter().text(
+            icon_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            glyph,
+            FontId::new(size, egui::FontFamily::Name(theme::ICON_FONT.into())),
+            color,
         );
-    } else if pane.is_remote() {
-        let lbl = ui.label(theme::icon_text(ui, icon::LOCK, "🔒", 11.8, GREEN));
-        lbl.on_hover_text("Encrypted network connection (SSH2 / TLS)");
-    } else if pane.is_veracrypt() {
-        let lbl = ui.label(theme::icon_text(ui, icon::LOCK, "🔒", 11.8, PURPLE));
-        if let PaneLocation::VeraCrypt { summary, .. } = &pane.location {
-            lbl.on_hover_text(format!(
-                "Mounted ZipCat Encrypted Volume\nCipher: {}\nHeader KDF: {}\nFilesystem: {}",
-                summary.cipher.display_name(),
-                summary.kdf.display_name(),
-                summary.filesystem.short_badge()
-            ));
-        }
-    } else if pane.is_encrypted_archive() {
-        ui.label(theme::icon_text(ui, icon::LOCK, "🔒", 11.8, PURPLE));
-    } else if pane.is_in_archive() {
-        ui.label(theme::icon_text(ui, icon::ARCHIVE, "📦", 11.8, ACCENT));
     } else {
-        ui.label(theme::icon_text(
-            ui,
-            icon::FOLDER,
-            "📁",
-            12.0,
-            Color32::from_rgb(235, 179, 68),
-        ));
+        ui.painter().text(
+            icon_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            fallback,
+            FontId::proportional(size),
+            color,
+        );
     }
-    ui.add_space(2.0);
+
+    if let Some(hover_txt) = tip {
+        ui.interact(
+            icon_rect,
+            Id::unique((pane_id, "addr_leading_icon_tip")),
+            Sense::hover(),
+        )
+        .on_hover_text(hover_txt);
+    }
 }
 
 fn render_remote_connection_strip(
@@ -1328,9 +1489,14 @@ fn render_remote_connection_strip(
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
 
+                    let disc_tip = if is_dual_pane_mode {
+                        "Disconnect from remote server on both panes and return to local single-pane mode"
+                    } else {
+                        "Close this pane's remote view and return to local disk"
+                    };
                     if ui
                         .small_button(RichText::new("Disconnect").size(11.0).color(theme::BAD))
-                        .on_hover_text("Close this pane's remote view and return to local disk")
+                        .on_hover_text(disc_tip)
                         .clicked()
                     {
                         actions.push(PaneAction::DisconnectRemote);
@@ -1376,16 +1542,145 @@ fn nav_icon_btn(
     tip: &str,
     p: &Palette,
 ) -> egui::Response {
-    let col = if enabled { p.text_secondary } else { p.text_weak };
-    let txt = theme::icon_text(ui, glyph, fallback, 11.5, col);
-    ui.add_enabled(
-        enabled,
-        egui::Button::new(txt)
-            .fill(Color32::TRANSPARENT)
-            .stroke(Stroke::NONE)
-            .min_size(Vec2::new(24.0, 22.0)),
-    )
-    .on_hover_text(tip)
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(NAV_BTN_WIDTH, ADDR_BAR_HEIGHT), sense);
+    if enabled {
+        if resp.is_pointer_button_down_on() {
+            ui.painter().rect(
+                rect,
+                theme::CONTROL_RADIUS,
+                p.ctrl_active,
+                Stroke::new(1.0_f32, ACCENT.gamma_multiply(0.6)),
+                StrokeKind::Inside,
+            );
+        } else if resp.hovered() {
+            ui.painter().rect(
+                rect,
+                theme::CONTROL_RADIUS,
+                p.ctrl_hover,
+                Stroke::new(1.0_f32, p.border_ctrl),
+                StrokeKind::Inside,
+            );
+        }
+    }
+    let col = if !enabled {
+        p.text_weak.gamma_multiply(0.55)
+    } else if resp.hovered() {
+        p.text_primary
+    } else {
+        p.text_secondary
+    };
+    if theme::has_icon_font(ui) {
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            glyph,
+            FontId::new(12.2, egui::FontFamily::Name(theme::ICON_FONT.into())),
+            col,
+        );
+    } else {
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            fallback,
+            FontId::proportional(13.0),
+            col,
+        );
+    }
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(tip)
+    } else {
+        resp.on_hover_text(tip)
+    }
+}
+
+fn measure_nav_pill_width(ui: &mut Ui, label: &str) -> f32 {
+    let font = FontId::proportional(11.6);
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, Color32::WHITE));
+    (galley.size().x + 18.0).ceil()
+}
+
+fn nav_pill_btn(
+    ui: &mut Ui,
+    label: &str,
+    fg_color: Color32,
+    tip: &str,
+    p: &Palette,
+) -> egui::Response {
+    let font = FontId::proportional(11.6);
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, fg_color));
+    let w = (galley.size().x + 18.0).ceil();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ADDR_BAR_HEIGHT), Sense::click());
+
+    let fill = if resp.is_pointer_button_down_on() {
+        p.ctrl_active
+    } else if resp.hovered() {
+        p.ctrl_hover
+    } else {
+        p.ctrl_bg
+    };
+    let border = if resp.hovered() {
+        fg_color.gamma_multiply(0.65)
+    } else {
+        p.border_ctrl
+    };
+    ui.painter().rect(
+        rect,
+        theme::CONTROL_RADIUS,
+        fill,
+        Stroke::new(1.0_f32, border),
+        StrokeKind::Inside,
+    );
+    ui.painter().galley(
+        Pos2::new(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        fg_color,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip)
+}
+
+fn crumb_chip(ui: &mut Ui, label: &str, color: Color32, p: &Palette) -> egui::Response {
+    let font = FontId::proportional(12.2);
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, color));
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(galley.size().x + 10.0, 22.0), Sense::click());
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(4), p.row_hover);
+    }
+    ui.painter().galley(
+        Pos2::new(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        color,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn crumb_chevron(ui: &mut Ui, text: &str, p: &Palette) {
+    let font = FontId::proportional(10.8);
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, p.text_weak));
+    let (rect, _) =
+        ui.allocate_exact_size(Vec2::new(galley.size().x + 4.0, 22.0), Sense::hover());
+    ui.painter().galley(
+        Pos2::new(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        p.text_weak,
+    );
 }
 
 fn render_breadcrumbs_crumbs(
@@ -1393,7 +1688,8 @@ fn render_breadcrumbs_crumbs(
     pane: &ExplorerPane,
     p: &Palette,
     actions: &mut Vec<PaneAction>,
-) {
+) -> Option<f32> {
+    let mut first_cy = None;
     match &pane.location {
         PaneLocation::Local { dir, .. } => {
             let mut segments: Vec<(String, PathBuf)> = Vec::new();
@@ -1413,30 +1709,29 @@ fn render_breadcrumbs_crumbs(
             let max_crumbs = if ui.available_width() < 360.0 { 3 } else { 5 };
             let start = segments.len().saturating_sub(max_crumbs);
             if start > 0 {
-                ui.label(RichText::new("… ▸").size(11.3).color(p.text_weak));
+                crumb_chevron(ui, "… ▸", p);
             }
             for (idx, (label, target_path)) in segments.iter().enumerate().skip(start) {
                 let is_last = idx + 1 == segments.len();
-                let btn = egui::Button::new(
-                    RichText::new(label)
-                        .size(12.2)
-                        .strong()
-                        .color(if is_last {
-                            p.text_primary
-                        } else {
-                            p.text_secondary
-                        }),
-                )
-                .fill(Color32::TRANSPARENT)
-                .stroke(Stroke::NONE);
-                if ui.add(btn).clicked() {
+                let resp = crumb_chip(
+                    ui,
+                    label,
+                    if is_last {
+                        p.text_primary
+                    } else {
+                        p.text_secondary
+                    },
+                    p,
+                );
+                first_cy.get_or_insert(resp.rect.center().y);
+                if resp.clicked() {
                     actions.push(PaneAction::FocusThisPane);
                     if !is_last {
                         actions.push(PaneAction::EnterLocalDir(target_path.clone()));
                     }
                 }
                 if !is_last {
-                    ui.label(RichText::new("▸").size(10.8).color(p.text_weak));
+                    crumb_chevron(ui, "▸", p);
                 }
             }
         }
@@ -1450,26 +1745,22 @@ fn render_breadcrumbs_crumbs(
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| parent_dir.display().to_string());
-                let p_btn =
-                    egui::Button::new(RichText::new(parent_name).size(11.8).color(p.text_weak))
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(Stroke::NONE);
-                if ui
-                    .add(p_btn)
-                    .on_hover_text("Return to parent folder on disk")
-                    .clicked()
-                {
+                let resp = crumb_chip(ui, &parent_name, p.text_weak, p)
+                    .on_hover_text("Return to parent folder on disk");
+                first_cy.get_or_insert(resp.rect.center().y);
+                if resp.clicked() {
                     actions.push(PaneAction::FocusThisPane);
                     actions.push(PaneAction::EnterLocalDir(parent_dir.to_path_buf()));
                 }
-                ui.label(RichText::new("▸").size(10.8).color(p.text_weak));
+                crumb_chevron(ui, "▸", p);
             }
 
             let arch_name = archive_path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "Archive".into());
-            render_subpath_crumbs(ui, &arch_name, subpath, p, actions);
+            let cy = render_subpath_crumbs(ui, &arch_name, subpath, p, actions);
+            first_cy.get_or_insert(cy);
         }
         PaneLocation::Remote {
             session_id,
@@ -1479,19 +1770,18 @@ fn render_breadcrumbs_crumbs(
         } => {
             let host_root = format!("{}://{}", site.protocol.scheme(), site.host);
             let at_root = remote_dir == "/";
-            let root_btn = egui::Button::new(
-                RichText::new(host_root)
-                    .size(12.0)
-                    .strong()
-                    .color(if at_root {
-                        p.text_primary
-                    } else {
-                        p.accent_text
-                    }),
-            )
-            .fill(Color32::TRANSPARENT)
-            .stroke(Stroke::NONE);
-            if ui.add(root_btn).clicked() {
+            let resp = crumb_chip(
+                ui,
+                &host_root,
+                if at_root {
+                    p.text_primary
+                } else {
+                    p.accent_text
+                },
+                p,
+            );
+            first_cy.get_or_insert(resp.rect.center().y);
+            if resp.clicked() {
                 actions.push(PaneAction::FocusThisPane);
                 if !at_root && *session_id > 0 {
                     actions.push(PaneAction::EnterRemoteDir {
@@ -1505,25 +1795,23 @@ fn render_breadcrumbs_crumbs(
             let max_crumbs = if ui.available_width() < 340.0 { 2 } else { 4 };
             let start = parts.len().saturating_sub(max_crumbs);
             if start > 0 {
-                ui.label(RichText::new("▸ …").size(11.0).color(p.text_weak));
+                crumb_chevron(ui, "▸ …", p);
             }
             for (idx, seg) in parts.iter().enumerate().skip(start) {
                 let is_last = idx + 1 == parts.len();
                 let target_path = format!("/{}", parts[..=idx].join("/"));
-                ui.label(RichText::new("▸").size(10.8).color(p.text_weak));
-                let c_btn = egui::Button::new(
-                    RichText::new(*seg)
-                        .size(12.2)
-                        .strong()
-                        .color(if is_last {
-                            p.text_primary
-                        } else {
-                            p.text_secondary
-                        }),
-                )
-                .fill(Color32::TRANSPARENT)
-                .stroke(Stroke::NONE);
-                if ui.add(c_btn).clicked() && !is_last && *session_id > 0 {
+                crumb_chevron(ui, "▸", p);
+                let c_resp = crumb_chip(
+                    ui,
+                    seg,
+                    if is_last {
+                        p.text_primary
+                    } else {
+                        p.text_secondary
+                    },
+                    p,
+                );
+                if c_resp.clicked() && !is_last && *session_id > 0 {
                     actions.push(PaneAction::FocusThisPane);
                     actions.push(PaneAction::EnterRemoteDir {
                         session_id: *session_id,
@@ -1541,23 +1829,20 @@ fn render_breadcrumbs_crumbs(
             ..
         } => {
             let host_lbl = format!("{}://{}", site.protocol.scheme(), site.host);
-            let h_btn = egui::Button::new(RichText::new(host_lbl).size(11.8).color(p.text_weak))
-                .fill(Color32::TRANSPARENT)
-                .stroke(Stroke::NONE);
-            if ui
-                .add(h_btn)
-                .on_hover_text("Return to parent remote directory")
-                .clicked()
-            {
+            let h_resp = crumb_chip(ui, &host_lbl, p.text_weak, p)
+                .on_hover_text("Return to parent remote directory");
+            first_cy.get_or_insert(h_resp.rect.center().y);
+            if h_resp.clicked() {
                 actions.push(PaneAction::FocusThisPane);
                 actions.push(PaneAction::EnterRemoteDir {
                     session_id: *session_id,
                     remote_dir: parent_remote_dir.clone(),
                 });
             }
-            ui.label(RichText::new("▸").size(10.8).color(p.text_weak));
+            crumb_chevron(ui, "▸", p);
             let zip_name = remote_zip_path.rsplit('/').next().unwrap_or("archive.zip");
-            render_subpath_crumbs(ui, zip_name, subpath, p, actions);
+            let cy = render_subpath_crumbs(ui, zip_name, subpath, p, actions);
+            first_cy.get_or_insert(cy);
         }
         PaneLocation::VeraCrypt {
             mount_id,
@@ -1571,15 +1856,14 @@ fn render_breadcrumbs_crumbs(
                 format!("vc://{}", summary.container_name)
             };
             let at_root = vc_dir.is_empty();
-            let r_btn = egui::Button::new(
-                RichText::new(root_lbl)
-                    .size(12.1)
-                    .strong()
-                    .color(if at_root { PURPLE } else { p.text_secondary }),
-            )
-            .fill(Color32::TRANSPARENT)
-            .stroke(Stroke::NONE);
-            if ui.add(r_btn).clicked() {
+            let r_resp = crumb_chip(
+                ui,
+                &root_lbl,
+                if at_root { PURPLE } else { p.text_secondary },
+                p,
+            );
+            first_cy.get_or_insert(r_resp.rect.center().y);
+            if r_resp.clicked() {
                 actions.push(PaneAction::FocusThisPane);
                 if !at_root {
                     actions.push(PaneAction::EnterVcDir {
@@ -1598,21 +1882,19 @@ fn render_breadcrumbs_crumbs(
                     }
                     acc.push_str(part);
                     let is_last = i + 1 == parts.len();
-                    ui.label(RichText::new("▸").size(10.8).color(p.text_weak));
-                    let c_btn = egui::Button::new(
-                        RichText::new(*part)
-                            .size(12.2)
-                            .strong()
-                            .color(if is_last {
-                                p.text_primary
-                            } else {
-                                p.text_secondary
-                            }),
-                    )
-                    .fill(Color32::TRANSPARENT)
-                    .stroke(Stroke::NONE);
+                    crumb_chevron(ui, "▸", p);
+                    let c_resp = crumb_chip(
+                        ui,
+                        part,
+                        if is_last {
+                            p.text_primary
+                        } else {
+                            p.text_secondary
+                        },
+                        p,
+                    );
                     let target = acc.clone();
-                    if ui.add(c_btn).clicked() && !is_last {
+                    if c_resp.clicked() && !is_last {
                         actions.push(PaneAction::FocusThisPane);
                         actions.push(PaneAction::EnterVcDir {
                             mount_id: *mount_id,
@@ -1623,6 +1905,7 @@ fn render_breadcrumbs_crumbs(
             }
         }
     }
+    first_cy
 }
 
 fn render_subpath_crumbs(
@@ -1631,17 +1914,16 @@ fn render_subpath_crumbs(
     subpath: &str,
     p: &Palette,
     actions: &mut Vec<PaneAction>,
-) {
+) -> f32 {
     let at_root = subpath.is_empty();
-    let root_btn = egui::Button::new(
-        RichText::new(arch_name)
-            .size(12.2)
-            .strong()
-            .color(if at_root { ACCENT } else { p.text_secondary }),
-    )
-    .fill(Color32::TRANSPARENT)
-    .stroke(Stroke::NONE);
-    if ui.add(root_btn).clicked() {
+    let root_resp = crumb_chip(
+        ui,
+        arch_name,
+        if at_root { ACCENT } else { p.text_secondary },
+        p,
+    );
+    let cy = root_resp.rect.center().y;
+    if root_resp.clicked() {
         actions.push(PaneAction::FocusThisPane);
         if !at_root {
             actions.push(PaneAction::SetArchiveSubpath(String::new()));
@@ -1657,26 +1939,25 @@ fn render_subpath_crumbs(
             }
             acc.push_str(part);
             let is_last = i + 1 == parts.len();
-            ui.label(RichText::new("▸").size(10.8).color(p.text_weak));
-            let c_btn = egui::Button::new(
-                RichText::new(*part)
-                    .size(12.2)
-                    .strong()
-                    .color(if is_last {
-                        p.text_primary
-                    } else {
-                        p.text_secondary
-                    }),
-            )
-            .fill(Color32::TRANSPARENT)
-            .stroke(Stroke::NONE);
+            crumb_chevron(ui, "▸", p);
+            let c_resp = crumb_chip(
+                ui,
+                part,
+                if is_last {
+                    p.text_primary
+                } else {
+                    p.text_secondary
+                },
+                p,
+            );
             let target = acc.clone();
-            if ui.add(c_btn).clicked() && !is_last {
+            if c_resp.clicked() && !is_last {
                 actions.push(PaneAction::FocusThisPane);
                 actions.push(PaneAction::SetArchiveSubpath(target));
             }
         }
     }
+    cy
 }
 
 // ============================================================================
@@ -3985,4 +4266,124 @@ fn render_vc_table(
         row_click,
         actions,
     );
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn address_bar_navigation_buttons_icon_and_text_are_vertically_aligned() {
+        let ctx = egui::Context::default();
+        theme::install_windows_fonts(&ctx);
+        theme::AppTheme::Dark.apply(&ctx);
+        let palette = theme::AppTheme::Dark.palette();
+
+        let dual = DualTransferContext {
+            copy_label: "⚡ Copy →".into(),
+            copy_tip: "Copy".into(),
+            move_label: Some("⚡ Move →".into()),
+            move_tip: "Move".into(),
+            same_server_instant: true,
+        };
+
+        // 1. Verify Breadcrumb Mode Alignment (left buttons, address box, leading icon, breadcrumb text, edit icon, right buttons)
+        let mut pane = ExplorerPane::new_at_dir(std::env::temp_dir());
+        let mut crumbs_metrics = AddressBarLayoutMetrics::default();
+        let raw_input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 400.0))),
+            ..Default::default()
+        };
+        let mut out1 = ctx.run_ui(raw_input.clone(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let mut acts = Vec::new();
+                crumbs_metrics = render_explorer_address_bar(
+                    ui,
+                    "test_pane_crumbs",
+                    &mut pane,
+                    Some(&dual),
+                    &palette,
+                    &mut acts,
+                );
+            });
+        });
+        out1.textures_delta.clear();
+
+        let addr = crumbs_metrics.addr_rect;
+        assert!(
+            (addr.height() - ADDR_BAR_HEIGHT).abs() < 0.01,
+            "Address box height must equal {ADDR_BAR_HEIGHT}px, got {}",
+            addr.height()
+        );
+        for (name, r) in [
+            ("Back", crumbs_metrics.back_rect),
+            ("Forward", crumbs_metrics.forward_rect),
+            ("Up", crumbs_metrics.up_rect),
+            ("Refresh", crumbs_metrics.refresh_rect),
+            ("DualCopy", crumbs_metrics.dual_copy_rect.unwrap()),
+            ("DualMove", crumbs_metrics.dual_move_rect.unwrap()),
+        ] {
+            assert!(
+                (r.top() - addr.top()).abs() < 0.25 && (r.bottom() - addr.bottom()).abs() < 0.25,
+                "{name} button ({r:?}) must align top & bottom flush with address bar ({addr:?})"
+            );
+            assert!(
+                (r.center().y - addr.center().y).abs() < 0.25,
+                "{name} button center_y ({}) must match address bar center_y ({})",
+                r.center().y,
+                addr.center().y
+            );
+        }
+        assert!(
+            (crumbs_metrics.icon_rect.center().y - addr.center().y).abs() < 0.25,
+            "Leading icon center_y ({}) must match address bar center_y ({})",
+            crumbs_metrics.icon_rect.center().y,
+            addr.center().y
+        );
+        assert!(
+            (crumbs_metrics.content_center_y - addr.center().y).abs() < 0.25,
+            "Breadcrumb text center_y ({}) must match address bar center_y ({})",
+            crumbs_metrics.content_center_y,
+            addr.center().y
+        );
+        let edit_btn = crumbs_metrics.trailing_edit_rect.unwrap();
+        assert!(
+            (edit_btn.center().y - addr.center().y).abs() < 0.25,
+            "Trailing edit button center_y ({}) must match address bar center_y ({})",
+            edit_btn.center().y,
+            addr.center().y
+        );
+
+        // 2. Verify Inline TextEdit Mode Alignment (`editing_address = true`)
+        pane.begin_address_edit();
+        let mut edit_metrics = AddressBarLayoutMetrics::default();
+        let mut out2 = ctx.run_ui(raw_input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let mut acts = Vec::new();
+                edit_metrics = render_explorer_address_bar(
+                    ui,
+                    "test_pane_edit",
+                    &mut pane,
+                    Some(&dual),
+                    &palette,
+                    &mut acts,
+                );
+            });
+        });
+        out2.textures_delta.clear();
+        let edit_addr = edit_metrics.addr_rect;
+        assert!(
+            (edit_metrics.icon_rect.center().y - edit_addr.center().y).abs() < 0.25,
+            "Edit-mode leading icon center_y ({}) must match address bar center_y ({})",
+            edit_metrics.icon_rect.center().y,
+            edit_addr.center().y
+        );
+        assert!(
+            (edit_metrics.content_center_y - edit_addr.center().y).abs() < 0.25,
+            "Edit-mode TextEdit center_y ({}) must match address bar center_y ({})",
+            edit_metrics.content_center_y,
+            edit_addr.center().y
+        );
+    }
 }

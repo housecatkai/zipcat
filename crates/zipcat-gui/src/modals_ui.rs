@@ -672,13 +672,50 @@ fn render_unlock_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
 }
 
 // ============================================================================
-// 5. Settings Modal (Exact match to `mockup/zipcat-mockup.html`)
+// 5. Settings Modal — Dynamically Scaled to Main Window with Non-Overlapping Rows
 // ============================================================================
+
+/// Lay out a two-column Settings row by allocating the right-side control(s) FIRST in
+/// `Layout::right_to_left(Align::Center)` and constraining the left-side title + description
+/// strictly to the remaining width so text never wraps or runs underneath its button/control.
+fn render_settings_row(
+    ui: &mut Ui,
+    row_width: f32,
+    right_controls: impl FnOnce(&mut Ui),
+    left_content: impl FnOnce(&mut Ui),
+) {
+    ui.allocate_ui_with_layout(
+        Vec2::new(row_width, 0.0),
+        Layout::right_to_left(Align::Center),
+        |ui| {
+            ui.set_width(row_width);
+            ui.spacing_mut().item_spacing.x = 8.0;
+            right_controls(ui);
+
+            let text_w = (ui.available_width() - 16.0).max(140.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(text_w, 0.0),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(text_w);
+                    ui.spacing_mut().item_spacing.y = 2.5;
+                    left_content(ui);
+                },
+            );
+        },
+    );
+}
 
 fn render_settings_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) {
     let max_threads = num_threads().max(1);
     let mut check_updates = false;
-    let modal_w = theme::modal_width(ctx, 510.0);
+
+    // Dynamically scale width & scroll height to the live main window viewport
+    let win_rect = ctx.content_rect();
+    let avail_w = (win_rect.width() - 48.0).max(360.0);
+    let modal_w = (win_rect.width() * 0.64).clamp(620.0, 820.0).min(avail_w);
+    let max_body_h = (win_rect.height() - 138.0).clamp(220.0, 740.0);
+    let row_w = (modal_w - 8.0).max(320.0);
 
     let modal = egui::Modal::new(Id::unique("settings_modal"))
         .frame(modal_frame(p))
@@ -692,175 +729,219 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
 
             egui::ScrollArea::vertical()
                 .id_salt("settings_modal_body_scroll")
-                .max_height(theme::modal_max_body_height(ctx, 150.0))
+                .max_height(max_body_h)
                 .show(ui, |ui| {
                     ui.set_width(modal_w);
                     ui.spacing_mut().item_spacing.y = 10.0;
 
-            // Row 1: Theme
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("Theme").size(13.0).strong().color(p.text_primary));
-                    ui.label(
-                        RichText::new("Choose Light, Dark, or True-Black OLED appearance.")
-                            .size(11.5)
-                            .color(p.text_weak),
+                    // Row 1: Theme
+                    render_settings_row(
+                        ui,
+                        row_w,
+                        |ui| {
+                            egui::Frame::new()
+                                .fill(p.extreme_bg)
+                                .stroke(Stroke::new(1.0_f32, p.border_surf))
+                                .corner_radius(theme::CONTROL_RADIUS)
+                                .inner_margin(Margin::same(2))
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.x = 2.0;
+                                    for mode in [
+                                        theme::AppTheme::Oled,
+                                        theme::AppTheme::Dark,
+                                        theme::AppTheme::Light,
+                                    ] {
+                                        if theme::segmented_option(
+                                            ui,
+                                            app.prefs.theme == mode,
+                                            mode.label(),
+                                            p,
+                                        )
+                                        .clicked()
+                                        {
+                                            app.prefs.theme = mode;
+                                            app.prefs.theme.apply(ctx);
+                                            app.prefs.save();
+                                        }
+                                    }
+                                });
+                        },
+                        |ui| {
+                            ui.label(
+                                RichText::new("Theme")
+                                    .size(13.2)
+                                    .strong()
+                                    .color(p.text_primary),
+                            );
+                            ui.label(
+                                RichText::new("Choose Light, Dark, or True-Black OLED appearance.")
+                                    .size(11.6)
+                                    .color(p.text_weak),
+                            );
+                        },
                     );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    egui::Frame::new()
-                        .fill(p.extreme_bg)
-                        .stroke(Stroke::new(1.0_f32, p.border_surf))
-                        .corner_radius(theme::CONTROL_RADIUS)
-                        .inner_margin(Margin::same(2))
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            for mode in [
-                                theme::AppTheme::Oled,
-                                theme::AppTheme::Dark,
-                                theme::AppTheme::Light,
-                            ] {
-                                if theme::segmented_option(
-                                    ui,
-                                    app.prefs.theme == mode,
-                                    mode.label(),
-                                    p,
-                                )
-                                .clicked()
-                                {
-                                    app.prefs.theme = mode;
-                                    app.prefs.theme.apply(ctx);
-                                    app.prefs.save();
+                    ui.separator();
+
+                    // Row 2: Default Archive Handler (One-Click Association + Zipped Folder Icon)
+                    let mut apply_defaults = false;
+                    let is_def = app.is_default_handler;
+                    render_settings_row(
+                        ui,
+                        row_w,
+                        |ui| {
+                            let btn_label = if is_def {
+                                "Re-apply Defaults"
+                            } else {
+                                "Set as Default"
+                            };
+                            if is_def {
+                                if ui.button(btn_label).clicked() {
+                                    apply_defaults = true;
                                 }
+                            } else if theme::primary_button(
+                                ui,
+                                true,
+                                Some(icon::CHECK),
+                                btn_label,
+                            )
+                            .clicked()
+                            {
+                                apply_defaults = true;
                             }
-                        });
-                });
-            });
-            ui.separator();
-
-            // Row 2: Default Archive Handler (One-Click Association + Zipped Folder Icon)
-            let mut apply_defaults = false;
-            ui.horizontal(|ui| {
-                let arch_ico_id = Id::unique("zipcat-archive-filetype-tex");
-                let arch_tex = ui
-                    .data(|d| d.get_temp::<egui::TextureHandle>(arch_ico_id))
-                    .unwrap_or_else(|| {
-                        let tex = ui.ctx().load_texture(
-                            "zipcat-archive-32",
-                            egui::ColorImage::from_rgba_unmultiplied(
-                                [32, 32],
-                                &logo::archive_rgba(32),
-                            ),
-                            egui::TextureOptions::LINEAR,
-                        );
-                        ui.data_mut(|d| d.insert_temp(arch_ico_id, tex.clone()));
-                        tex
-                    });
-                ui.add(egui::Image::new(&arch_tex).fit_to_exact_size(Vec2::new(22.0, 22.0)));
-                ui.add_space(4.0);
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("Default Archive Handler")
-                            .size(13.0)
-                            .strong()
-                            .color(p.text_primary),
+                        },
+                        |ui| {
+                            let inner_w = ui.available_width();
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                let arch_ico_id = Id::unique("zipcat-archive-filetype-tex");
+                                let arch_tex = ui
+                                    .data(|d| d.get_temp::<egui::TextureHandle>(arch_ico_id))
+                                    .unwrap_or_else(|| {
+                                        let tex = ui.ctx().load_texture(
+                                            "zipcat-archive-32",
+                                            egui::ColorImage::from_rgba_unmultiplied(
+                                                [32, 32],
+                                                &logo::archive_rgba(32),
+                                            ),
+                                            egui::TextureOptions::LINEAR,
+                                        );
+                                        ui.data_mut(|d| d.insert_temp(arch_ico_id, tex.clone()));
+                                        tex
+                                    });
+                                ui.add(
+                                    egui::Image::new(&arch_tex)
+                                        .fit_to_exact_size(Vec2::new(22.0, 22.0)),
+                                );
+                                let sub_w = (inner_w - 34.0).max(100.0);
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(sub_w, 0.0),
+                                    Layout::top_down(Align::Min),
+                                    |ui| {
+                                        ui.set_width(sub_w);
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        ui.label(
+                                            RichText::new("Default Archive Handler")
+                                                .size(13.2)
+                                                .strong()
+                                                .color(p.text_primary),
+                                        );
+                                        ui.label(
+                                            RichText::new(
+                                                "Associate .7z, .zip, .tar, .tar.gz, and .tar.zst with ZipCat's zipped-folder icon.",
+                                            )
+                                            .size(11.6)
+                                            .color(p.text_weak),
+                                        );
+                                    },
+                                );
+                            });
+                        },
                     );
-                    ui.label(
-                        RichText::new(
-                            "Associate .7z, .zip, .tar, .tar.gz, and .tar.zst with ZipCat's zipped-folder icon.",
-                        )
-                        .size(11.5)
-                        .color(p.text_weak),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let btn_label = if app.is_default_handler {
-                        "Re-apply Defaults"
-                    } else {
-                        "Set as Default"
-                    };
-                    if app.is_default_handler {
-                        if ui.button(btn_label).clicked() {
-                            apply_defaults = true;
-                        }
-                    } else if theme::primary_button(ui, true, Some(icon::CHECK), btn_label)
-                        .clicked()
-                    {
-                        apply_defaults = true;
+                    if apply_defaults {
+                        app.apply_default_archive_handler();
                     }
-                });
-            });
-            if apply_defaults {
-                app.apply_default_archive_handler();
-            }
-            ui.separator();
+                    ui.separator();
 
-            // Row 2b: Default Magnet Link & .torrent File Handler (moved here from Downloads toolbar)
-            let mut set_magnet_default = false;
-            let mut remove_magnet_default = false;
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("Default Magnet Link & .torrent Handler")
-                            .size(13.0)
-                            .strong()
-                            .color(p.text_primary),
+                    // Row 2b: Default Magnet Link & .torrent File Handler
+                    let mut set_magnet_default = false;
+                    let mut remove_magnet_default = false;
+                    let mag_reg = app.dl_ui.magnet_registered;
+                    render_settings_row(
+                        ui,
+                        row_w,
+                        |ui| {
+                            if mag_reg {
+                                if ui.button("Unregister").clicked() {
+                                    remove_magnet_default = true;
+                                }
+                                if ui.button("Re-apply").clicked() {
+                                    set_magnet_default = true;
+                                }
+                            } else if theme::primary_button(
+                                ui,
+                                true,
+                                Some(icon::CHECK),
+                                "Set as Default",
+                            )
+                            .clicked()
+                            {
+                                set_magnet_default = true;
+                            }
+                        },
+                        |ui| {
+                            ui.label(
+                                RichText::new("Default Magnet Link & .torrent Handler")
+                                    .size(13.2)
+                                    .strong()
+                                    .color(p.text_primary),
+                            );
+                            ui.label(
+                                RichText::new(if mag_reg {
+                                    "Registered — clicking magnet:? links or .torrent files opens ZipCat Downloads."
+                                } else {
+                                    "Associate magnet:? URIs and .torrent files with ZipCat's downloader."
+                                })
+                                .size(11.6)
+                                .color(if mag_reg { GREEN } else { p.text_weak }),
+                            );
+                        },
                     );
-                    ui.label(
-                        RichText::new(if app.dl_ui.magnet_registered {
-                            "Registered — clicking magnet:? links or .torrent files opens ZipCat Downloads."
-                        } else {
-                            "Associate magnet:? URIs and .torrent files with ZipCat's downloader."
-                        })
-                        .size(11.5)
-                        .color(if app.dl_ui.magnet_registered {
-                            GREEN
-                        } else {
-                            p.text_weak
-                        }),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if app.dl_ui.magnet_registered {
-                        if ui.button("Unregister").clicked() {
-                            remove_magnet_default = true;
-                        }
-                        if ui.button("Re-apply").clicked() {
-                            set_magnet_default = true;
-                        }
-                    } else if theme::primary_button(ui, true, Some(icon::CHECK), "Set as Default")
-                        .clicked()
-                    {
-                        set_magnet_default = true;
+                    if set_magnet_default {
+                        app.toggle_magnet_handler(true);
+                    } else if remove_magnet_default {
+                        app.toggle_magnet_handler(false);
                     }
-                });
-            });
-            if set_magnet_default {
-                app.toggle_magnet_handler(true);
-            } else if remove_magnet_default {
-                app.toggle_magnet_handler(false);
-            }
-            ui.separator();
+                    ui.separator();
 
-            // Row 2c: System Tray Background Persistence (Enabled by Default)
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("Keep ZipCat Running in System Tray")
-                            .size(13.0)
-                            .strong()
-                            .color(p.text_primary),
+                    // Row 2c: System Tray Background Persistence (Enabled by Default)
+                    let mut tray_toggled = false;
+                    let mut cur_tray = app.prefs.close_to_tray;
+                    render_settings_row(
+                        ui,
+                        row_w,
+                        |ui| {
+                            if theme::toggle_switch(ui, &mut cur_tray, p).changed() {
+                                tray_toggled = true;
+                            }
+                        },
+                        |ui| {
+                            ui.label(
+                                RichText::new("Keep ZipCat Running in System Tray")
+                                    .size(13.2)
+                                    .strong()
+                                    .color(p.text_primary),
+                            );
+                            ui.label(
+                                RichText::new(
+                                    "Continue active downloads and torrents in the background when the window is closed.",
+                                )
+                                .size(11.6)
+                                .color(p.text_weak),
+                            );
+                        },
                     );
-                    ui.label(
-                        RichText::new(
-                            "Continue active downloads and torrents in the background when the window is closed.",
-                        )
-                        .size(11.5)
-                        .color(p.text_weak),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::toggle_switch(ui, &mut app.prefs.close_to_tray, p).changed() {
+                    if tray_toggled {
+                        app.prefs.close_to_tray = cur_tray;
                         app.tray.set_visible(app.prefs.close_to_tray);
                         app.prefs.save();
                         app.show_toast(if app.prefs.close_to_tray {
@@ -869,220 +950,248 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut ZipCatApp, p: &Palette) 
                             "Disabled System Tray persistence — closing the window will exit ZipCat"
                         });
                     }
-                });
-            });
-            ui.separator();
+                    ui.separator();
 
-            // Row 3: Default Thread Count
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("Default Thread Count")
-                            .size(13.0)
-                            .strong()
-                            .color(p.text_primary),
+                    // Row 3: Default Thread Count
+                    let mut cur_threads = app.prefs.default_threads;
+                    let mut threads_changed = false;
+                    render_settings_row(
+                        ui,
+                        row_w,
+                        |ui| {
+                            egui::ComboBox::from_id_salt("settings_threads_combo")
+                                .width(152.0)
+                                .selected_text(format!("{cur_threads} threads"))
+                                .show_ui(ui, |ui| {
+                                    let mut options = vec![1, 2, 4, 8, 12, 16, 24, 32, max_threads];
+                                    options.retain(|&n| n <= max_threads);
+                                    options.sort_unstable();
+                                    options.dedup();
+                                    for n in options.into_iter().rev() {
+                                        let label = if n == max_threads {
+                                            format!("Auto ({n} threads)")
+                                        } else {
+                                            format!("{n} threads")
+                                        };
+                                        if ui
+                                            .selectable_value(&mut cur_threads, n, label)
+                                            .changed()
+                                        {
+                                            threads_changed = true;
+                                        }
+                                    }
+                                });
+                        },
+                        |ui| {
+                            ui.label(
+                                RichText::new("Default Thread Count")
+                                    .size(13.2)
+                                    .strong()
+                                    .color(p.text_primary),
+                            );
+                            ui.label(
+                                RichText::new("Worker threads used for compression and extraction.")
+                                    .size(11.6)
+                                    .color(p.text_weak),
+                            );
+                        },
                     );
-                    ui.label(
-                        RichText::new("Worker threads used for compression and extraction.")
-                            .size(11.5)
-                            .color(p.text_weak),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    egui::ComboBox::from_id_salt("settings_threads_combo")
-                        .width(140.0)
-                        .selected_text(format!("{} threads", app.prefs.default_threads))
-                        .show_ui(ui, |ui| {
-                            let mut options = vec![1, 2, 4, 8, 12, 16, 24, 32, max_threads];
-                            options.retain(|&n| n <= max_threads);
-                            options.sort_unstable();
-                            options.dedup();
-                            for n in options.into_iter().rev() {
-                                let label = if n == max_threads {
-                                    format!("Auto ({n} threads)")
-                                } else {
-                                    format!("{n} threads")
-                                };
-                                if ui
-                                    .selectable_value(&mut app.prefs.default_threads, n, label)
-                                    .changed()
-                                {
-                                    app.prefs.save();
-                                }
-                            }
-                        });
-                });
-            });
-            ui.separator();
-
-            // Row 3b: Concurrent Network Transfers (`4` default)
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("Concurrent Network Transfers")
-                            .size(13.0)
-                            .strong()
-                            .color(p.text_primary),
-                    );
-                    ui.label(
-                        RichText::new(
-                            "Parallel SFTP/FTPS worker channels for real-time download & upload queue.",
-                        )
-                        .size(11.5)
-                        .color(p.text_weak),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    egui::ComboBox::from_id_salt("settings_net_workers_combo")
-                        .width(140.0)
-                        .selected_text(format!("{} transfers", app.prefs.concurrent_transfers))
-                        .show_ui(ui, |ui| {
-                            for n in 1..=8usize {
-                                let label = if n == 4 {
-                                    "4 transfers (Default)".to_owned()
-                                } else {
-                                    format!("{n} transfers")
-                                };
-                                if ui
-                                    .selectable_value(
-                                        &mut app.prefs.concurrent_transfers,
-                                        n,
-                                        label,
-                                    )
-                                    .changed()
-                                {
-                                    app.net
-                                        .transfers
-                                        .set_max_workers(app.prefs.concurrent_transfers);
-                                    app.prefs.save();
-                                }
-                            }
-                        });
-                });
-            });
-            ui.separator();
-
-            // Row 3c: Credential Vault Encryption (Windows DPAPI Default vs. Master Passphrase Opt-In)
-            let mut open_master_opt_in = false;
-            let mut switch_dpapi = false;
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("Saved Credentials Vault")
-                            .size(13.0)
-                            .strong()
-                            .color(p.text_primary),
-                    );
-                    ui.label(
-                        RichText::new(app.vault.protection().label())
-                            .size(11.5)
-                            .color(p.text_weak),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    match app.vault.protection() {
-                        zipcat_net::VaultProtection::Dpapi => {
-                            if ui.button("Set Master Passphrase…").clicked() {
-                                open_master_opt_in = true;
-                            }
-                        }
-                        zipcat_net::VaultProtection::MasterPassphrase => {
-                            if !app.vault.is_locked() && ui.button("Use Windows DPAPI").clicked() {
-                                switch_dpapi = true;
-                            }
-                        }
-                    }
-                });
-            });
-            if open_master_opt_in {
-                app.vault_modal = crate::state::VaultPassphraseModalState {
-                    open: true,
-                    mode: crate::state::VaultModalMode::EnableMasterPassphrase,
-                    passphrase: String::new(),
-                    confirm: String::new(),
-                    error: None,
-                };
-            }
-            if switch_dpapi && app.vault.switch_to_dpapi().is_ok() {
-                app.show_toast("Switched Credential Vault to Windows DPAPI default encryption");
-            }
-            ui.separator();
-
-            // Row 4: Preserve Mark-of-the-Web
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("Propagate Mark-of-the-Web (Zone.Identifier)")
-                            .size(13.0)
-                            .strong()
-                            .color(p.text_primary),
-                    );
-                    ui.label(
-                        RichText::new(
-                            "Tag extracted files when an archive came from the internet.",
-                        )
-                        .size(11.5)
-                        .color(p.text_weak),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::toggle_switch(ui, &mut app.prefs.preserve_motw, p).changed() {
+                    if threads_changed {
+                        app.prefs.default_threads = cur_threads;
                         app.prefs.save();
                     }
-                });
-            });
-            ui.separator();
+                    ui.separator();
 
-            // Row 5: Windows Explorer Shell Extension
-            let mut desired_shell = app.shell_registered;
-            let mut toggle_shell = false;
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("Windows Explorer Context Menu")
-                            .size(13.0)
-                            .strong()
-                            .color(p.text_primary),
+                    // Row 3b: Concurrent Network Transfers (`4` default)
+                    let mut cur_xfer = app.prefs.concurrent_transfers;
+                    let mut xfer_changed = false;
+                    render_settings_row(
+                        ui,
+                        row_w,
+                        |ui| {
+                            egui::ComboBox::from_id_salt("settings_net_workers_combo")
+                                .width(152.0)
+                                .selected_text(format!("{cur_xfer} transfers"))
+                                .show_ui(ui, |ui| {
+                                    for n in 1..=8usize {
+                                        let label = if n == 4 {
+                                            "4 transfers (Default)".to_owned()
+                                        } else {
+                                            format!("{n} transfers")
+                                        };
+                                        if ui
+                                            .selectable_value(&mut cur_xfer, n, label)
+                                            .changed()
+                                        {
+                                            xfer_changed = true;
+                                        }
+                                    }
+                                });
+                        },
+                        |ui| {
+                            ui.label(
+                                RichText::new("Concurrent Network Transfers")
+                                    .size(13.2)
+                                    .strong()
+                                    .color(p.text_primary),
+                            );
+                            ui.label(
+                                RichText::new(
+                                    "Parallel SFTP/FTPS worker channels for real-time download & upload queue.",
+                                )
+                                .size(11.6)
+                                .color(p.text_weak),
+                            );
+                        },
                     );
-                    ui.label(
-                        RichText::new(
-                            "Show ZipCat Extract, Compress, Encrypt, and Test actions on right-click.",
-                        )
-                        .size(11.5)
-                        .color(p.text_weak),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::toggle_switch(ui, &mut desired_shell, p).changed() {
-                        toggle_shell = true;
+                    if xfer_changed {
+                        app.prefs.concurrent_transfers = cur_xfer;
+                        app.net
+                            .transfers
+                            .set_max_workers(app.prefs.concurrent_transfers);
+                        app.prefs.save();
                     }
-                });
-            });
-            if toggle_shell {
-                app.toggle_shell_extension(desired_shell);
-            }
+                    ui.separator();
+
+                    // Row 3c: Credential Vault Encryption (Windows DPAPI Default vs. Master Passphrase Opt-In)
+                    let mut open_master_opt_in = false;
+                    let mut switch_dpapi = false;
+                    let vault_prot = app.vault.protection();
+                    let vault_locked = app.vault.is_locked();
+                    render_settings_row(
+                        ui,
+                        row_w,
+                        |ui| match vault_prot {
+                            zipcat_net::VaultProtection::Dpapi => {
+                                if ui.button("Set Master Passphrase…").clicked() {
+                                    open_master_opt_in = true;
+                                }
+                            }
+                            zipcat_net::VaultProtection::MasterPassphrase => {
+                                if !vault_locked && ui.button("Use Windows DPAPI").clicked() {
+                                    switch_dpapi = true;
+                                }
+                            }
+                        },
+                        |ui| {
+                            ui.label(
+                                RichText::new("Saved Credentials Vault")
+                                    .size(13.2)
+                                    .strong()
+                                    .color(p.text_primary),
+                            );
+                            ui.label(
+                                RichText::new(vault_prot.label())
+                                    .size(11.6)
+                                    .color(p.text_weak),
+                            );
+                        },
+                    );
+                    if open_master_opt_in {
+                        app.vault_modal = crate::state::VaultPassphraseModalState {
+                            open: true,
+                            mode: crate::state::VaultModalMode::EnableMasterPassphrase,
+                            passphrase: String::new(),
+                            confirm: String::new(),
+                            error: None,
+                        };
+                    }
+                    if switch_dpapi && app.vault.switch_to_dpapi().is_ok() {
+                        app.show_toast(
+                            "Switched Credential Vault to Windows DPAPI default encryption",
+                        );
+                    }
+                    ui.separator();
+
+                    // Row 4: Preserve Mark-of-the-Web
+                    let mut cur_motw = app.prefs.preserve_motw;
+                    let mut motw_changed = false;
+                    render_settings_row(
+                        ui,
+                        row_w,
+                        |ui| {
+                            if theme::toggle_switch(ui, &mut cur_motw, p).changed() {
+                                motw_changed = true;
+                            }
+                        },
+                        |ui| {
+                            ui.label(
+                                RichText::new("Propagate Mark-of-the-Web (Zone.Identifier)")
+                                    .size(13.2)
+                                    .strong()
+                                    .color(p.text_primary),
+                            );
+                            ui.label(
+                                RichText::new(
+                                    "Tag extracted files when an archive came from the internet.",
+                                )
+                                .size(11.6)
+                                .color(p.text_weak),
+                            );
+                        },
+                    );
+                    if motw_changed {
+                        app.prefs.preserve_motw = cur_motw;
+                        app.prefs.save();
+                    }
+                    ui.separator();
+
+                    // Row 5: Windows Explorer Shell Extension (Windows 11 Modern + Classic Menu)
+                    let mut desired_shell = app.shell_registered;
+                    let mut toggle_shell = false;
+                    render_settings_row(
+                        ui,
+                        row_w,
+                        |ui| {
+                            if theme::toggle_switch(ui, &mut desired_shell, p).changed() {
+                                toggle_shell = true;
+                            }
+                        },
+                        |ui| {
+                            ui.label(
+                                RichText::new("Windows Explorer Context Menu")
+                                    .size(13.2)
+                                    .strong()
+                                    .color(p.text_primary),
+                            );
+                            ui.label(
+                                RichText::new(
+                                    "Show 'Open with ZipCat' and ZipCat Extract, Compress, Encrypt, and Test actions on right-click.",
+                                )
+                                .size(11.6)
+                                .color(p.text_weak),
+                            );
+                        },
+                    );
+                    if toggle_shell {
+                        app.toggle_shell_extension(desired_shell);
+                    }
                 }); // end settings ScrollArea
             ui.separator();
 
             // Row 6: Version & Auto-Updater
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "ZipCat v{} · Auto-updates enabled",
-                        env!("CARGO_PKG_VERSION")
-                    ))
-                    .size(11.8)
-                    .color(p.text_weak),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            render_settings_row(
+                ui,
+                modal_w,
+                |ui| {
                     if theme::primary_button(ui, true, None, "Done").clicked() {
                         app.settings_open = false;
                     }
                     if ui.button("Check for Updates").clicked() {
                         check_updates = true;
                     }
-                });
-            });
+                },
+                |ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "ZipCat v{} · Dedicated Auto-Updater enabled",
+                            env!("CARGO_PKG_VERSION")
+                        ))
+                        .size(11.8)
+                        .color(p.text_weak),
+                    );
+                },
+            );
         });
 
     if modal.should_close() {

@@ -46,6 +46,22 @@
           <RegistryValue Root="HKLM" Key="Software\Classes\.zst\OpenWithProgids" Name="ZipCat.Archive" Type="string" Value="" />
           <RegistryValue Root="HKLM" Key="Software\Classes\.tzst\OpenWithProgids" Name="ZipCat.Archive" Type="string" Value="" />
 
+          <!-- Top-level "Open with ZipCat" verbs on files, folders, and folder backgrounds -->
+          <RegistryValue Root="HKLM" Key="Software\Classes\*\shell\OpenWithZipCat" Type="string" Value="Open with ZipCat" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\*\shell\OpenWithZipCat" Name="MUIVerb" Type="string" Value="Open with ZipCat" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\*\shell\OpenWithZipCat" Name="Icon" Type="string" Value="&quot;[INSTALLFOLDER]zipcat.exe&quot;,0" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\*\shell\OpenWithZipCat\command" Type="string" Value="&quot;[INSTALLFOLDER]zipcat.exe&quot; &quot;%1&quot;" />
+
+          <RegistryValue Root="HKLM" Key="Software\Classes\Directory\shell\OpenWithZipCat" Type="string" Value="Open with ZipCat" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\Directory\shell\OpenWithZipCat" Name="MUIVerb" Type="string" Value="Open with ZipCat" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\Directory\shell\OpenWithZipCat" Name="Icon" Type="string" Value="&quot;[INSTALLFOLDER]zipcat.exe&quot;,0" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\Directory\shell\OpenWithZipCat\command" Type="string" Value="&quot;[INSTALLFOLDER]zipcat.exe&quot; &quot;%1&quot;" />
+
+          <RegistryValue Root="HKLM" Key="Software\Classes\Directory\Background\shell\OpenWithZipCat" Type="string" Value="Open with ZipCat" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\Directory\Background\shell\OpenWithZipCat" Name="MUIVerb" Type="string" Value="Open with ZipCat" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\Directory\Background\shell\OpenWithZipCat" Name="Icon" Type="string" Value="&quot;[INSTALLFOLDER]zipcat.exe&quot;,0" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\Directory\Background\shell\OpenWithZipCat\command" Type="string" Value="&quot;[INSTALLFOLDER]zipcat.exe&quot; &quot;%V&quot;" />
+
           <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities" Name="ApplicationName" Type="string" Value="ZipCat" />
           <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities" Name="ApplicationDescription" Type="string" Value="Fast, multi-threaded Rust archive manager with AES-256 encryption." />
           <RegistryValue Root="HKLM" Key="Software\Housecat\ZipCat\Capabilities" Name="ApplicationIcon" Type="string" Value="&quot;[INSTALLFOLDER]zipcat.exe&quot;,0" />
@@ -59,10 +75,11 @@
           <RegistryValue Root="HKLM" Key="Software\RegisteredApplications" Name="ZipCat" Type="string" Value="Software\Housecat\ZipCat\Capabilities" />
         </Component>
 
-        <!-- Native COM IContextMenu Windows Explorer Shell Extension -->
+        <!-- Native COM Windows 11 IExplorerCommand & Classic IContextMenu Shell Extension -->
         <Component Id="ShellExtDll" Guid="3E8B42D1-6A5C-4891-9F1E-7C2D5A8B4019">
           <File Id="ZipCatShellDll" Source="$(BinDir)\zipcat_shell.dll" KeyPath="yes" />
 
+          <!-- Classic IContextMenu CLSID -->
           <RegistryValue Root="HKLM"
                          Key="Software\Classes\CLSID\{8E4C7A21-5F3B-4D92-A6C1-2B8E9D4F1A73}"
                          Type="string"
@@ -73,6 +90,36 @@
                          Value="[INSTALLFOLDER]zipcat_shell.dll" />
           <RegistryValue Root="HKLM"
                          Key="Software\Classes\CLSID\{8E4C7A21-5F3B-4D92-A6C1-2B8E9D4F1A73}\InprocServer32"
+                         Name="ThreadingModel"
+                         Type="string"
+                         Value="Apartment" />
+
+          <!-- Modern Windows 11 IExplorerCommand "Open with ZipCat" CLSID -->
+          <RegistryValue Root="HKLM"
+                         Key="Software\Classes\CLSID\{8E4C7A21-5F3B-4D92-A6C1-2B8E9D4F1A74}"
+                         Type="string"
+                         Value="Open with ZipCat Command" />
+          <RegistryValue Root="HKLM"
+                         Key="Software\Classes\CLSID\{8E4C7A21-5F3B-4D92-A6C1-2B8E9D4F1A74}\InprocServer32"
+                         Type="string"
+                         Value="[INSTALLFOLDER]zipcat_shell.dll" />
+          <RegistryValue Root="HKLM"
+                         Key="Software\Classes\CLSID\{8E4C7A21-5F3B-4D92-A6C1-2B8E9D4F1A74}\InprocServer32"
+                         Name="ThreadingModel"
+                         Type="string"
+                         Value="Apartment" />
+
+          <!-- Modern Windows 11 IExplorerCommand "ZipCat" Cascading Menu CLSID -->
+          <RegistryValue Root="HKLM"
+                         Key="Software\Classes\CLSID\{8E4C7A21-5F3B-4D92-A6C1-2B8E9D4F1A75}"
+                         Type="string"
+                         Value="ZipCat Modern Explorer Menu" />
+          <RegistryValue Root="HKLM"
+                         Key="Software\Classes\CLSID\{8E4C7A21-5F3B-4D92-A6C1-2B8E9D4F1A75}\InprocServer32"
+                         Type="string"
+                         Value="[INSTALLFOLDER]zipcat_shell.dll" />
+          <RegistryValue Root="HKLM"
+                         Key="Software\Classes\CLSID\{8E4C7A21-5F3B-4D92-A6C1-2B8E9D4F1A75}\InprocServer32"
                          Name="ThreadingModel"
                          Type="string"
                          Value="Apartment" />
@@ -94,6 +141,22 @@
                          Name="{8E4C7A21-5F3B-4D92-A6C1-2B8E9D4F1A73}"
                          Type="string"
                          Value="ZipCat Shell Extension" />
+          <RegistryValue Root="HKLM"
+                         Key="Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved"
+                         Name="{8E4C7A21-5F3B-4D92-A6C1-2B8E9D4F1A74}"
+                         Type="string"
+                         Value="Open with ZipCat Command" />
+          <RegistryValue Root="HKLM"
+                         Key="Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved"
+                         Name="{8E4C7A21-5F3B-4D92-A6C1-2B8E9D4F1A75}"
+                         Type="string"
+                         Value="ZipCat Modern Explorer Menu" />
+        </Component>
+
+        <!-- Windows 11 Sparse MSIX Identity Package for Native Top-Level Context Menu -->
+        <Component Id="Win11SparsePkg" Guid="5B9E18C4-2D7A-4C63-8E41-9A3F7B6C2D58">
+          <File Id="ZipCatSparseMsix" Source="$(BinDir)\ZipCatSparse.msix" KeyPath="yes" />
+          <File Id="ZipCatSparseCer" Source="$(BinDir)\ZipCatSparse.cer" />
         </Component>
 
         <Component Id="UpdaterExe" Guid="4A7D91E2-3C8B-45F0-A914-6E2B8C5D1F37">
@@ -150,10 +213,45 @@
       </Directory>
     </StandardDirectory>
 
+    <!-- Silently trust the Sparse MSIX public certificate in LocalMachine\TrustedPeople
+         and register the Windows 11 modern context menu Sparse Package via WixQuietExec64
+         (CREATE_NO_WINDOW, zero console flash). -->
+    <SetProperty Id="TrustWin11SparseCert"
+                 Value="&quot;[System64Folder]certutil.exe&quot; -f -addstore TrustedPeople &quot;[INSTALLFOLDER]ZipCatSparse.cer&quot;"
+                 Before="TrustWin11SparseCert"
+                 Sequence="execute" />
+    <CustomAction Id="TrustWin11SparseCert"
+                  BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
+                  DllEntry="WixQuietExec64"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore" />
+
+    <SetProperty Id="RegisterWin11SparseMenu"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;Add-AppxPackage -Path '[INSTALLFOLDER]ZipCatSparse.msix' -ExternalLocation '[INSTALLFOLDER]'&quot;"
+                 Before="RegisterWin11SparseMenu"
+                 Sequence="execute" />
+    <CustomAction Id="RegisterWin11SparseMenu"
+                  BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
+                  DllEntry="WixQuietExec64"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore" />
+
+    <SetProperty Id="UnregisterWin11SparseMenu"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;Get-AppxPackage -Name 'Housecat.ZipCat' | Remove-AppxPackage&quot;"
+                 Before="UnregisterWin11SparseMenu"
+                 Sequence="execute" />
+    <CustomAction Id="UnregisterWin11SparseMenu"
+                  BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
+                  DllEntry="WixQuietExec64"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore" />
+
     <!-- Post-install verification & relaunch handoff: if the primary staged
          zipcat-updater.exe window is active, this exits immediately as a no-op;
-         if msiexec ran standalone with RELAUNCH_APP=1 (such as upgrading from an
-         older version without zipcat-updater.exe), the newly installed updater
+         if msiexec ran standalone with RELAUNCH_APP=1, the newly installed updater
          relaunches ZipCat in the desktop session and displays completion cleanly. -->
     <CustomAction Id="PostInstallUpdaterRelaunch"
                   FileRef="ZipCatUpdaterExe"
@@ -163,6 +261,15 @@
                   Return="asyncNoWait" />
 
     <InstallExecuteSequence>
+      <Custom Action="UnregisterWin11SparseMenu"
+              Before="RemoveFiles"
+              Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="TrustWin11SparseCert"
+              After="InstallFiles"
+              Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Custom Action="RegisterWin11SparseMenu"
+              After="TrustWin11SparseCert"
+              Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
       <Custom Action="PostInstallUpdaterRelaunch"
               After="InstallFinalize"
               Condition="(ZIPCAT_FROM_UPDATER OR RELAUNCH_APP=1) AND NOT (REMOVE~=&quot;ALL&quot;)" />
@@ -172,6 +279,7 @@
       <ComponentRef Id="GuiExe" />
       <ComponentRef Id="UpdaterExe" />
       <ComponentRef Id="ShellExtDll" />
+      <ComponentRef Id="Win11SparsePkg" />
       <ComponentRef Id="CliExe" />
       <ComponentRef Id="ReadmeDoc" />
       <ComponentRef Id="LicenseDoc" />

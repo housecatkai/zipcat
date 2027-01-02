@@ -1707,6 +1707,7 @@ impl ZipCatApp {
     pub fn new(launch: LaunchRequest) -> Self {
         // Sweep any leftover ephemeral drag-out staging folders from prior sessions
         zipcat_sys::cleanup_stale_drag_temp_dirs();
+        zipcat_sys::ensure_win11_sparse_package_synced(env!("CARGO_PKG_VERSION"));
         let prefs = UserPreferences::load();
         let start_dir = default_start_dir();
         let secondary_dir = user_pinned_folders()
@@ -3047,31 +3048,92 @@ impl ZipCatApp {
     }
 
     pub fn disconnect_pane_remote(&mut self, pane_is_secondary: bool) {
+        if self.prefs.dual_pane {
+            // In Dual-Pane mode, clicking Disconnect on either pane disconnects remote sessions
+            // across both panes and returns the user cleanly to Single-Pane mode on local disk.
+            let active_idx = self.active_tab_index();
+            let mut sids = Vec::new();
+            if let Some(s1) = self.tabs[active_idx].remote_session_id()
+                && s1 > 0
+            {
+                sids.push(s1);
+            }
+            if let Some(s2) = self.secondary_pane.remote_session_id()
+                && s2 > 0
+                && !sids.contains(&s2)
+            {
+                sids.push(s2);
+            }
+
+            // Preserve whichever local folder the user already had open in either pane (if any).
+            let primary_local = match &self.tabs[active_idx].location {
+                PaneLocation::Local { dir, .. } => Some(dir.clone()),
+                _ => None,
+            };
+            let secondary_local = match &self.secondary_pane.location {
+                PaneLocation::Local { dir, .. } => Some(dir.clone()),
+                _ => None,
+            };
+
+            if self.tabs[active_idx].is_remote() {
+                let target_local = secondary_local
+                    .unwrap_or_else(|| self.tabs[active_idx].base_local_dir());
+                self.tabs[active_idx].navigate_local(target_local, true);
+            }
+            if self.secondary_pane.is_remote() {
+                let sec_local = primary_local
+                    .unwrap_or_else(|| self.secondary_pane.base_local_dir());
+                self.secondary_pane.navigate_local(sec_local, true);
+            }
+
+            // Also return any background tabs referencing the disconnected session(s) to local disk.
+            for tab in &mut self.tabs {
+                if let Some(tsid) = tab.remote_session_id()
+                    && sids.contains(&tsid)
+                {
+                    let back_local = tab.base_local_dir();
+                    tab.navigate_local(back_local, true);
+                }
+            }
+
+            for sid in sids {
+                self.net.disconnect_session(sid);
+            }
+
+            self.prefs.dual_pane = false;
+            self.secondary_focused = false;
+            self.internal_drag = None;
+            self.prefs.save();
+            self.sync_inspector();
+            self.show_toast("Disconnected from remote server — returned to local single-pane mode");
+            return;
+        }
+
+        let active_idx = self.active_tab_index();
         let sess_id = if pane_is_secondary {
             self.secondary_pane.remote_session_id()
         } else {
-            self.tabs[self.active_tab].remote_session_id()
+            self.tabs[active_idx].remote_session_id()
         };
 
         let pane = if pane_is_secondary {
             &mut self.secondary_pane
         } else {
-            &mut self.tabs[self.active_tab]
+            &mut self.tabs[active_idx]
         };
-        pane.navigate_local(default_start_dir(), true);
+        let fallback_local = pane.base_local_dir();
+        pane.navigate_local(fallback_local, true);
 
-        // Only close the underlying socket if no other pane/tab is still browsing that session!
         if let Some(sid) = sess_id
             && sid > 0
         {
-            let still_used = self
-                .tabs
-                .iter()
-                .any(|t| t.remote_session_id() == Some(sid))
-                || (self.prefs.dual_pane && self.secondary_pane.remote_session_id() == Some(sid));
-            if !still_used {
-                self.net.disconnect_session(sid);
+            for tab in &mut self.tabs {
+                if tab.remote_session_id() == Some(sid) {
+                    let back_local = tab.base_local_dir();
+                    tab.navigate_local(back_local, true);
+                }
             }
+            self.net.disconnect_session(sid);
         }
         self.sync_inspector();
         self.show_toast("Disconnected from remote server");
@@ -5304,16 +5366,11 @@ impl ZipCatApp {
         }
 
         if self.dl.mode().is_remote() {
-            let remote_save = {
-                let s = self.dl_ui.link_modal.dest_dir.trim();
-                let local_def = default_downloads_folder().display().to_string();
-                (!s.is_empty() && s != local_def).then(|| s.to_owned())
-            };
             let urls: Vec<String> = selected.iter().map(|c| c.url.clone()).collect();
             self.dl.add_remote_qbittorrent(QbtAddTorrentPayload {
                 urls,
                 torrent_file: None,
-                save_path: remote_save,
+                save_path: None,
                 paused: false,
                 sequential: false,
                 ratio_limit: None,
@@ -5408,11 +5465,6 @@ impl ZipCatApp {
 
         // Remote qBittorrent Mode: upload `.torrent` file or magnet URI directly to the remote server!
         if self.dl.mode().is_remote() {
-            let remote_save = {
-                let t = self.dl_ui.torrent_modal.save_dir.trim();
-                let local_def = default_downloads_folder().display().to_string();
-                (!t.is_empty() && t != local_def).then(|| t.to_owned())
-            };
             let mut urls = Vec::new();
             let mut torrent_file = None;
             if let Some(ref raw_f) = self.dl_ui.torrent_modal.raw_torrent_file {
@@ -5430,7 +5482,7 @@ impl ZipCatApp {
             self.dl.add_remote_qbittorrent(QbtAddTorrentPayload {
                 urls,
                 torrent_file,
-                save_path: remote_save,
+                save_path: None,
                 paused: self.dl_ui.torrent_modal.start_paused,
                 sequential: self.dl_ui.torrent_modal.sequential,
                 ratio_limit: self.dl_ui.torrent_modal.selected_seed_ratio(),

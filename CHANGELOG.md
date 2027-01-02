@@ -2,6 +2,27 @@
 
 All notable changes to **ZipCat** will be documented in this file.
 
+## [2.2.0]
+
+### Added
+- **Native Windows 11 Modern Context Menu & Top-Level `"Open with ZipCat"` (`crates/zipcat-shell`, `installer/sparse/AppxManifest.xml`)**:
+  - Implemented pure-Rust Windows 11 **`IExplorerCommand`**, **`IEnumExplorerCommand`**, and **`IObjectWithSite`** handlers inside `zipcat_shell.dll` alongside classic `IContextMenu`:
+    - **`{8E4C7A21-5F3B-4D92-A6C1-2B8E9D4F1A74}` (`Open with ZipCat`)**: Direct top-level button on Windows 11's modern right-click menu for files/archives, folders, and folder backgrounds so users never need to click *"Show more options"*.
+    - **`{8E4C7A21-5F3B-4D92-A6C1-2B8E9D4F1A75}` (`ZipCat ▸`)**: Native Windows 11 cascading flyout exposing context-aware **Extract Here**, **Extract to Folder**, **Extract Archive…**, **Encrypt Archive (AES-256)…**, **Test Archive Integrity**, **Add to `.7z`/`.zip`**, **Add to Archive…**, and **Compress & Encrypt (AES-256)…**.
+  - Added Sparse MSIX external-location packaging (`ZipCatSparse.msix`) automatically registered during MSI installation and synced with **Settings → Windows Explorer Context Menu**, plus classic top-level `OpenWithZipCat` shell verbs for Windows 10 and classic Explorer menus.
+
+### Changed
+- **Cleaned Up Remote qBittorrent Add-Torrent & Link Modals (`crates/zipcat-gui/src/downloads_ui.rs`)**:
+  - Removed the local download folder picker (and local-only HTTP chunk / SHA-256 / post-download Explorer action rows) when operating in **Remote qBittorrent Server** mode so downloads cleanly target the remote server's configured download directory.
+- **Dual-Pane Remote Server Disconnect (`crates/zipcat-gui/src/state.rs`)**:
+  - Clicking **Disconnect** on either pane while browsing an FTP / FTPS / SFTP / SSH server in Dual-Pane mode now disconnects remote sessions across both panes and automatically returns ZipCat to Single-Pane mode on the local machine.
+- **Widened, Dynamically Window-Scaled Settings Pop-Up (`crates/zipcat-gui/src/modals_ui.rs`)**:
+  - Widened the Settings modal (`620–820 px`, scaling dynamically to `64%` of the main window width and viewport height) and rebuilt every row with right-control-first layout allocation so labels and descriptions never wrap or run underneath their buttons, dropdowns, or toggles.
+
+### Fixed
+- **Address Bar & Navigation Button Pixel Alignment (`crates/zipcat-gui/src/pane_ui.rs`)**:
+  - Unified the left navigation buttons (`Back`, `Forward`, `Up`), Address Box, Dual-Pane transfer pills, and right `Refresh` button to an exact `30 px` height and shared vertical center, and centered the leading folder/security icon, breadcrumb chips, inline `TextEdit`, and trailing edit icon on the exact same vertical midline (verified by an automated headless `egui` layout unit test to `< 0.25 px`).
+
 ## [2.1.0]
 
 ### Added

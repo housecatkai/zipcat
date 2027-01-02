@@ -41,8 +41,14 @@ pub use winfsp_dyn::{
     lock_secret_memory, mount_winfsp_drive, query_file_or_partition_len, unlock_secret_memory,
 };
 
-/// CLSID of the ZipCat `IContextMenu` Shell Extension (`zipcat_shell.dll`).
+/// CLSID of the classic ZipCat `IContextMenu` Shell Extension (`zipcat_shell.dll`).
 pub const SHELL_EXT_CLSID: &str = "{8E4C7A21-5F3B-4D92-A6C1-2B8E9D4F1A73}";
+
+/// CLSID of the modern Windows 11 `IExplorerCommand` top-level `"Open with ZipCat"` button.
+pub const SHELL_OPEN_CMD_CLSID: &str = "{8E4C7A21-5F3B-4D92-A6C1-2B8E9D4F1A74}";
+
+/// CLSID of the modern Windows 11 `IExplorerCommand` top-level `"ZipCat ▸"` cascading submenu.
+pub const SHELL_MODERN_MENU_CLSID: &str = "{8E4C7A21-5F3B-4D92-A6C1-2B8E9D4F1A75}";
 
 /// All archive file extensions ZipCat can register as default handler for.
 pub const SUPPORTED_EXTENSIONS: [&str; 10] = [
@@ -416,10 +422,22 @@ pub fn load_windows_root_ca_ders() -> Vec<Vec<u8>> {
     Vec::new()
 }
 
-/// Check whether the ZipCat Explorer context-menu handler is registered (in HKCU or HKLM).
+/// Check whether the ZipCat Explorer context-menu handler is registered (in HKCU or HKLM)
+/// and not explicitly disabled by the user in Settings.
 #[cfg(windows)]
 pub fn is_shell_extension_registered() -> bool {
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+
+    if read_reg_sz(
+        HKEY_CURRENT_USER,
+        "Software\\Housecat\\ZipCat",
+        Some("ExplorerMenuDisabled"),
+    )
+    .as_deref()
+        == Some("1")
+    {
+        return false;
+    }
 
     let subkey = "Software\\Classes\\*\\shellex\\ContextMenuHandlers\\ZipCat";
     key_exists(HKEY_CURRENT_USER, subkey) || key_exists(HKEY_LOCAL_MACHINE, subkey)
@@ -630,7 +648,8 @@ fn register_prog_id_and_capabilities(exe_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Register `zipcat_shell.dll` and `ZipCat.Archive` under `HKCU\Software\Classes`.
+/// Register `zipcat_shell.dll` (both classic `IContextMenu` and modern Windows 11 `IExplorerCommand`
+/// + top-level `"Open with ZipCat"` verbs + Sparse MSIX package when present) under `HKCU`.
 #[cfg(windows)]
 pub fn register_shell_extension(dll_path: &Path, exe_path: &Path) -> std::io::Result<()> {
     use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
@@ -642,22 +661,42 @@ pub fn register_shell_extension(dll_path: &Path, exe_path: &Path) -> std::io::Re
         ));
     }
 
-    let clsid_key = format!("Software\\Classes\\CLSID\\{SHELL_EXT_CLSID}");
-    set_reg_sz(HKEY_CURRENT_USER, &clsid_key, None, "ZipCat Shell Extension")?;
+    let _ = set_reg_sz(
+        HKEY_CURRENT_USER,
+        "Software\\Housecat\\ZipCat",
+        Some("ExplorerMenuDisabled"),
+        "0",
+    );
 
-    let inproc_key = format!("{clsid_key}\\InprocServer32");
-    set_reg_sz(
-        HKEY_CURRENT_USER,
-        &inproc_key,
-        None,
-        &dll_path.display().to_string(),
-    )?;
-    set_reg_sz(
-        HKEY_CURRENT_USER,
-        &inproc_key,
-        Some("ThreadingModel"),
-        "Apartment",
-    )?;
+    for (clsid, title) in [
+        (SHELL_EXT_CLSID, "ZipCat Shell Extension"),
+        (SHELL_OPEN_CMD_CLSID, "Open with ZipCat Command"),
+        (SHELL_MODERN_MENU_CLSID, "ZipCat Modern Explorer Menu"),
+    ] {
+        let clsid_key = format!("Software\\Classes\\CLSID\\{clsid}");
+        set_reg_sz(HKEY_CURRENT_USER, &clsid_key, None, title)?;
+
+        let inproc_key = format!("{clsid_key}\\InprocServer32");
+        set_reg_sz(
+            HKEY_CURRENT_USER,
+            &inproc_key,
+            None,
+            &dll_path.display().to_string(),
+        )?;
+        set_reg_sz(
+            HKEY_CURRENT_USER,
+            &inproc_key,
+            Some("ThreadingModel"),
+            "Apartment",
+        )?;
+
+        set_reg_sz(
+            HKEY_CURRENT_USER,
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Shell Extensions\\Approved",
+            Some(clsid),
+            title,
+        )?;
+    }
 
     for handler_root in [
         "Software\\Classes\\*\\shellex\\ContextMenuHandlers\\ZipCat",
@@ -667,12 +706,42 @@ pub fn register_shell_extension(dll_path: &Path, exe_path: &Path) -> std::io::Re
         set_reg_sz(HKEY_CURRENT_USER, handler_root, None, SHELL_EXT_CLSID)?;
     }
 
-    set_reg_sz(
-        HKEY_CURRENT_USER,
-        "Software\\Microsoft\\Windows\\CurrentVersion\\Shell Extensions\\Approved",
-        Some(SHELL_EXT_CLSID),
-        "ZipCat Shell Extension",
-    )?;
+    // Top-level "Open with ZipCat" verbs on files, folders, and folder backgrounds
+    let app_icon_spec = format!("\"{}\",0", exe_path.display());
+    let open_item_cmd = format!("\"{}\" \"%1\"", exe_path.display());
+    let open_bg_cmd = format!("\"{}\" \"%V\"", exe_path.display());
+
+    for (verb_key, cmd_str) in [
+        ("Software\\Classes\\*\\shell\\OpenWithZipCat", &open_item_cmd),
+        (
+            "Software\\Classes\\Directory\\shell\\OpenWithZipCat",
+            &open_item_cmd,
+        ),
+        (
+            "Software\\Classes\\Directory\\Background\\shell\\OpenWithZipCat",
+            &open_bg_cmd,
+        ),
+    ] {
+        set_reg_sz(HKEY_CURRENT_USER, verb_key, None, "Open with ZipCat")?;
+        set_reg_sz(
+            HKEY_CURRENT_USER,
+            verb_key,
+            Some("MUIVerb"),
+            "Open with ZipCat",
+        )?;
+        set_reg_sz(
+            HKEY_CURRENT_USER,
+            verb_key,
+            Some("Icon"),
+            &app_icon_spec,
+        )?;
+        set_reg_sz(
+            HKEY_CURRENT_USER,
+            &format!("{verb_key}\\command"),
+            None,
+            cmd_str,
+        )?;
+    }
 
     register_prog_id_and_capabilities(exe_path)?;
     for ext in SUPPORTED_EXTENSIONS {
@@ -684,6 +753,9 @@ pub fn register_shell_extension(dll_path: &Path, exe_path: &Path) -> std::io::Re
         )?;
     }
 
+    // Register Windows 11 Sparse MSIX package (`ZipCatSparse.msix`) in the background if bundled
+    spawn_sparse_msix_registration(exe_path, None);
+
     notify_shell_assoc_changed();
     Ok(())
 }
@@ -693,16 +765,35 @@ pub fn register_shell_extension(_dll_path: &Path, _exe_path: &Path) -> std::io::
     Ok(())
 }
 
-/// Remove per-user `HKCU\Software\Classes` ZipCat shell extension keys.
+/// Remove per-user `HKCU\Software\Classes` ZipCat shell extension keys and unregister
+/// the Windows 11 `Housecat.ZipCat` Sparse MSIX context-menu package for the current user.
 #[cfg(windows)]
 pub fn unregister_shell_extension() -> std::io::Result<()> {
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteTreeW};
 
+    let _ = set_reg_sz(
+        HKEY_CURRENT_USER,
+        "Software\\Housecat\\ZipCat",
+        Some("ExplorerMenuDisabled"),
+        "1",
+    );
+    let _ = set_reg_sz(
+        HKEY_CURRENT_USER,
+        "Software\\Housecat\\ZipCat",
+        Some("SparseMenuVersion"),
+        "",
+    );
+
     for key in [
         format!("Software\\Classes\\CLSID\\{SHELL_EXT_CLSID}"),
+        format!("Software\\Classes\\CLSID\\{SHELL_OPEN_CMD_CLSID}"),
+        format!("Software\\Classes\\CLSID\\{SHELL_MODERN_MENU_CLSID}"),
         "Software\\Classes\\*\\shellex\\ContextMenuHandlers\\ZipCat".to_owned(),
         "Software\\Classes\\Directory\\shellex\\ContextMenuHandlers\\ZipCat".to_owned(),
         "Software\\Classes\\Directory\\Background\\shellex\\ContextMenuHandlers\\ZipCat".to_owned(),
+        "Software\\Classes\\*\\shell\\OpenWithZipCat".to_owned(),
+        "Software\\Classes\\Directory\\shell\\OpenWithZipCat".to_owned(),
+        "Software\\Classes\\Directory\\Background\\shell\\OpenWithZipCat".to_owned(),
     ] {
         let w = wide_null(&key);
         // SAFETY: `w` is a NUL-terminated UTF-16 registry path under `HKEY_CURRENT_USER`.
@@ -711,6 +802,8 @@ pub fn unregister_shell_extension() -> std::io::Result<()> {
         }
     }
 
+    spawn_sparse_msix_unregistration();
+
     notify_shell_assoc_changed();
     Ok(())
 }
@@ -718,6 +811,118 @@ pub fn unregister_shell_extension() -> std::io::Result<()> {
 #[cfg(not(windows))]
 pub fn unregister_shell_extension() -> std::io::Result<()> {
     Ok(())
+}
+
+/// Ensure the bundled Windows 11 Sparse MSIX package (`ZipCatSparse.msix`) is registered for the
+/// current signed-in Windows user once per version when Explorer integration is enabled.
+/// Runs silently on a detached background thread (`CREATE_NO_WINDOW`) with zero startup latency.
+#[cfg(windows)]
+pub fn ensure_win11_sparse_package_synced(expected_version: &str) {
+    use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
+
+    if !is_shell_extension_registered() {
+        return;
+    }
+    let Ok(exe_path) = std::env::current_exe() else {
+        return;
+    };
+    let Some(install_dir) = exe_path.parent() else {
+        return;
+    };
+    if !install_dir.join("ZipCatSparse.msix").is_file() {
+        return;
+    }
+
+    let stamp = format!("{}@{}", expected_version.trim(), install_dir.display());
+    let already = read_reg_sz(
+        HKEY_CURRENT_USER,
+        "Software\\Housecat\\ZipCat",
+        Some("SparseMenuVersion"),
+    );
+    if already.as_deref() == Some(stamp.as_str()) {
+        return;
+    }
+
+    spawn_sparse_msix_registration(&exe_path, Some(stamp));
+}
+
+#[cfg(not(windows))]
+pub fn ensure_win11_sparse_package_synced(_expected_version: &str) {}
+
+#[cfg(windows)]
+fn spawn_sparse_msix_registration(exe_path: &Path, version_stamp: Option<String>) {
+    let Some(install_dir) = exe_path.parent().map(Path::to_path_buf) else {
+        return;
+    };
+    let msix_path = install_dir.join("ZipCatSparse.msix");
+    if !msix_path.is_file() {
+        return;
+    }
+
+    let _ = std::thread::Builder::new()
+        .name("zipcat-win11-sparse-reg".into())
+        .spawn(move || {
+            use std::os::windows::process::CommandExt;
+            use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+            let dir_escaped = install_dir.display().to_string().replace('\'', "''");
+            let msix_escaped = msix_path.display().to_string().replace('\'', "''");
+            let ps_cmd = format!(
+                "$ErrorActionPreference = 'Stop'; Add-AppxPackage -Path '{msix_escaped}' -ExternalLocation '{dir_escaped}'"
+            );
+            let status = std::process::Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    &ps_cmd,
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+
+            if status.is_ok_and(|s| s.success()) {
+                if let Some(stamp) = version_stamp {
+                    let _ = set_reg_sz(
+                        HKEY_CURRENT_USER,
+                        "Software\\Housecat\\ZipCat",
+                        Some("SparseMenuVersion"),
+                        &stamp,
+                    );
+                }
+                notify_shell_assoc_changed();
+            }
+        });
+}
+
+#[cfg(windows)]
+fn spawn_sparse_msix_unregistration() {
+    let _ = std::thread::Builder::new()
+        .name("zipcat-win11-sparse-unreg".into())
+        .spawn(move || {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+            let ps_cmd = "$ErrorActionPreference = 'SilentlyContinue'; Get-AppxPackage -Name 'Housecat.ZipCat' | Remove-AppxPackage";
+            let _ = std::process::Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    ps_cmd,
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+            notify_shell_assoc_changed();
+        });
 }
 
 #[cfg(windows)]

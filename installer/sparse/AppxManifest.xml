@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+  xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+  IgnorableNamespaces="uap uap10 rescap desktop desktop4 desktop5 com">
+
+  <Identity Name="Housecat.ZipCat"
+            Publisher="CN=Housecat"
+            Version="__APPX_VERSION__"
+            ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>ZipCat</DisplayName>
+    <PublisherDisplayName>Housecat</PublisherDisplayName>
+    <Logo>Assets\Square44x44Logo.png</Logo>
+    <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
+  </Properties>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop"
+                        MinVersion="10.0.19041.0"
+                        MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="unvirtualizedResources" />
+  </Capabilities>
+
+  <Applications>
+    <Application Id="ZipCatApp"
+                 Executable="zipcat.exe"
+                 uap10:TrustLevel="mediumIL"
+                 uap10:RuntimeBehavior="win32App">
+      <uap:VisualElements DisplayName="ZipCat"
+                          Description="Fast, multi-threaded Rust archive, encrypted container, downloader, and SFTP/FTPS manager"
+                          BackgroundColor="transparent"
+                          Square150x150Logo="Assets\Square150x150Logo.png"
+                          Square44x44Logo="Assets\Square44x44Logo.png">
+      </uap:VisualElements>
+
+      <Extensions>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:SurrogateServer DisplayName="ZipCat Modern Explorer Commands">
+              <com:Class Id="8e4c7a21-5f3b-4d92-a6c1-2b8e9d4f1a74"
+                         Path="zipcat_shell.dll"
+                         ThreadingModel="STA" />
+              <com:Class Id="8e4c7a21-5f3b-4d92-a6c1-2b8e9d4f1a75"
+                         Path="zipcat_shell.dll"
+                         ThreadingModel="STA" />
+            </com:SurrogateServer>
+          </com:ComServer>
+        </com:Extension>
+
+        <desktop4:Extension Category="windows.fileExplorerContextMenus">
+          <desktop4:FileExplorerContextMenus>
+            <desktop4:ItemType Type="*">
+              <desktop4:Verb Id="OpenWithZipCat" Clsid="8e4c7a21-5f3b-4d92-a6c1-2b8e9d4f1a74" />
+              <desktop4:Verb Id="ZipCatMenu" Clsid="8e4c7a21-5f3b-4d92-a6c1-2b8e9d4f1a75" />
+            </desktop4:ItemType>
+            <desktop5:ItemType Type="Directory">
+              <desktop5:Verb Id="OpenFolderWithZipCat" Clsid="8e4c7a21-5f3b-4d92-a6c1-2b8e9d4f1a74" />
+              <desktop5:Verb Id="ZipCatFolderMenu" Clsid="8e4c7a21-5f3b-4d92-a6c1-2b8e9d4f1a75" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type="Directory\Background">
+              <desktop5:Verb Id="OpenBgWithZipCat" Clsid="8e4c7a21-5f3b-4d92-a6c1-2b8e9d4f1a74" />
+              <desktop5:Verb Id="ZipCatBgMenu" Clsid="8e4c7a21-5f3b-4d92-a6c1-2b8e9d4f1a75" />
+            </desktop5:ItemType>
+          </desktop4:FileExplorerContextMenus>
+        </desktop4:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+</Package>
